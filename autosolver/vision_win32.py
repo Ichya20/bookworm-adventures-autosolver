@@ -35,11 +35,14 @@ PW_CLIENTONLY = 0x00000001
 PW_RENDERFULLCONTENT = 0x00000002
 
 INPUT_MOUSE = 0
+INPUT_KEYBOARD = 1
 MOUSEEVENTF_LEFTDOWN = 0x0002
 MOUSEEVENTF_LEFTUP = 0x0004
 MOUSEEVENTF_RIGHTDOWN = 0x0008
 MOUSEEVENTF_RIGHTUP = 0x0010
+KEYEVENTF_KEYUP = 0x0002
 
+VK_RETURN = 0x0D
 VK_F8 = 0x77
 VK_F9 = 0x78
 
@@ -169,6 +172,8 @@ user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
 user32.ShowWindow.restype = wintypes.BOOL
 user32.SetForegroundWindow.argtypes = [wintypes.HWND]
 user32.SetForegroundWindow.restype = wintypes.BOOL
+user32.GetForegroundWindow.argtypes = []
+user32.GetForegroundWindow.restype = wintypes.HWND
 user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
 user32.SetCursorPos.restype = wintypes.BOOL
 user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
@@ -294,6 +299,11 @@ def find_game_window() -> dict[str, Any] | None:
     return found[0] if found else None
 
 
+def is_window_foreground(hwnd: int) -> bool:
+    fg = user32.GetForegroundWindow()
+    return bool(fg and int(fg) == int(hwnd))
+
+
 def _send_mouse_flag(flags: int) -> None:
     inp = INPUT(
         type=INPUT_MOUSE,
@@ -302,6 +312,22 @@ def _send_mouse_flag(flags: int) -> None:
         ),
     )
     user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT))
+
+
+def _send_enter_key() -> None:
+    down = INPUT(
+        type=INPUT_KEYBOARD,
+        union=INPUT_UNION(ki=KEYBDINPUT(wVk=VK_RETURN, wScan=0, dwFlags=0, time=0, dwExtraInfo=0)),
+    )
+    up = INPUT(
+        type=INPUT_KEYBOARD,
+        union=INPUT_UNION(
+            ki=KEYBDINPUT(wVk=VK_RETURN, wScan=0, dwFlags=KEYEVENTF_KEYUP, time=0, dwExtraInfo=0)
+        ),
+    )
+    user32.SendInput(1, ctypes.byref(down), ctypes.sizeof(INPUT))
+    time.sleep(0.015)
+    user32.SendInput(1, ctypes.byref(up), ctypes.sizeof(INPUT))
 
 
 def _mouse_click(x: int, y: int, right: bool = False, hold_s: float = 0.025) -> None:
@@ -766,6 +792,63 @@ def dock_and_pin_solver_window(
     return True
 
 
+def capture_arena_burst(
+    assets: GameAssets,
+    hwnd: int,
+    reset_selection: bool = False,
+) -> tuple[np.ndarray, dict[str, int], dict[str, Any]]:
+    """Capture the 4x4 board, auto-restoring focus in Arena mode if tiles faded on focus loss."""
+    best: tuple[np.ndarray, dict[str, int], dict[str, Any]] | None = None
+    best_rank = (-1, -1.0)
+
+    if not reset_selection:
+        canvas, viewport = capture_game_canvas(hwnd, bring_to_front=False, reset_selection=False)
+        analysis = analyze_grid_from_canvas(assets, canvas)
+        best = (canvas, viewport, analysis)
+        best_rank = (int(analysis["usable_count"]), float(analysis["mean_confidence"]))
+        if (
+            analysis["board_detected"]
+            and analysis["usable_count"] >= 8
+            and analysis["mean_confidence"] >= 0.76
+        ):
+            return best
+
+    # Restore focus so Arena mode's Board::GotFocus unpauses and fades tiles back in (~17 frames).
+    if user32.IsIconic(hwnd):
+        user32.ShowWindow(hwnd, SW_RESTORE)
+        time.sleep(0.20)
+
+    user32.SetForegroundWindow(hwnd)
+    time.sleep(0.26)
+
+    if reset_selection:
+        canvas, viewport = capture_game_canvas(hwnd, bring_to_front=True, reset_selection=True)
+        analysis = analyze_grid_from_canvas(assets, canvas)
+        best = (canvas, viewport, analysis)
+        best_rank = (int(analysis["usable_count"]), float(analysis["mean_confidence"]))
+        if (
+            analysis["board_detected"]
+            and analysis["usable_count"] >= 14
+            and analysis["mean_confidence"] >= 0.85
+        ):
+            return best
+
+    for attempt in range(5):
+        c_try, vp_try = capture_game_canvas(hwnd, bring_to_front=False, reset_selection=False)
+        a_try = analyze_grid_from_canvas(assets, c_try)
+        rank = (int(a_try["usable_count"]), float(a_try["mean_confidence"]))
+        if best is None or rank > best_rank:
+            best = (c_try, vp_try, a_try)
+            best_rank = rank
+        if a_try["board_detected"] and a_try["usable_count"] >= 14 and a_try["mean_confidence"] >= 0.85:
+            break
+        if attempt < 4:
+            time.sleep(0.09)
+
+    assert best is not None
+    return best
+
+
 def click_word_in_game(
     viewport: dict[str, int],
     tile_indices: list[int],
@@ -780,6 +863,8 @@ def click_word_in_game(
     if user32.IsIconic(hwnd):
         user32.ShowWindow(hwnd, SW_RESTORE)
         time.sleep(0.20)
+
+    was_focused = is_window_foreground(hwnd)
 
     # Temporarily drop Always-on-Top on solver window so clicks always land on the game even if overlapped.
     shwnd = find_solver_window()
@@ -796,7 +881,8 @@ def click_word_in_game(
 
     try:
         user32.SetForegroundWindow(hwnd)
-        time.sleep(0.08)
+        # Wait longer when regaining focus so Arena mode finishes its ~17-frame unpause fade-in.
+        time.sleep(0.06 if was_focused else 0.32)
 
         gx_box, gy_box, gw_box, gh_box = (
             grid_box if grid_box and len(grid_box) == 4 else (301, 309, 200, 200)
@@ -809,8 +895,8 @@ def click_word_in_game(
 
         # Right-click grid center to return any previously selected tiles to the 4x4 grid.
         cx, cy = to_screen(gx_box + 0.5 * gw_box, gy_box + 0.5 * gh_box)
-        _mouse_click(cx, cy, right=True, hold_s=0.025)
-        time.sleep(0.10)
+        _mouse_click(cx, cy, right=True, hold_s=0.020)
+        time.sleep(0.08)
 
         for idx in tile_indices:
             row, col = divmod(int(idx), 4)
@@ -818,16 +904,18 @@ def click_word_in_game(
                 gx_box + (col + 0.5) * (gw_box / 4.0),
                 gy_box + (row + 0.5) * (gh_box / 4.0),
             )
-            _mouse_click(tx, ty, right=False, hold_s=0.025)
-            time.sleep(0.055)
+            _mouse_click(tx, ty, right=False, hold_s=0.020)
+            time.sleep(0.038)
 
         if auto_attack:
-            time.sleep(0.09)
+            time.sleep(0.07)
             ax, ay = to_screen(
                 gx_box + 0.5 * gw_box,
                 min(592.0, gy_box + (259.0 / 200.0) * gh_box),
             )
-            _mouse_click(ax, ay, right=False, hold_s=0.030)
+            _mouse_click(ax, ay, right=False, hold_s=0.025)
+            time.sleep(0.02)
+            _send_enter_key()
     finally:
         if restore_topmost and shwnd and user32.IsWindow(shwnd):
             user32.SetWindowPos(

@@ -32,6 +32,15 @@ py -m pip install -r requirements.txt
 
 Use `Pin: On` in the header to keep the panel floating above the game window, and open `More Options` at the bottom for `Reset Selection & Capture`, `Avoid plagued tiles`, manual 16-letter input, and the 4x4 capture preview.
 
+## Arena mode
+
+In Arena timed mode, the game automatically pauses and fades the 4x4 letter tiles to transparent whenever its window loses focus. Lex Auto-Solver handles this in two ways:
+
+- `Auto: On` runs a focus-aware background watcher in `app.py` that reads the board only while *Bookworm Adventures Deluxe* is the foreground window and the tiles are settled and opaque. Moving focus to the solver pauses Arena as usual, while your solved word list stays locked in place instead of being overwritten.
+- Clicking `Capture (F8)` while Arena is paused automatically restores focus to the game window, waits roughly 0.26 seconds for the fade-in animation to finish, and captures the clearest frame in a short burst. Clicking `Spell` or `Attack (F9)` also waits for the unpause fade-in before clicking the tile path and sending `Attack` plus `Enter`.
+
+For the fastest Arena loop, keep `Pin: On` and `Auto: On` enabled so each new board appears in the floating panel as soon as tiles land, or press `F9` directly in-game without switching windows.
+
 ## Project structure
 
 | Path | Role |
@@ -54,7 +63,7 @@ From your `Bookworm Adventures Deluxe` directory (where `main.pak` is located):
 py autosolver\self_test.py
 ```
 
-The suite checks `main.pak` decompression (167,624 words), 208/208 synthetic `CooperBlack24` glyph matches across 8 tile backgrounds, solver speed and gem priority, all local HTTP endpoints, GUI subsystem verification on `LexAutoSolver.exe`, and 125% DPI padding trimming.
+The suite checks `main.pak` decompression (167,624 words), 208/208 synthetic `CooperBlack24` glyph matches across 8 tile backgrounds, solver speed and gem priority, all local HTTP endpoints (including `/api/autowatch`), GUI subsystem verification on `LexAutoSolver.exe`, 125% DPI padding trimming, and Arena focus-loss fade preservation.
 
 ## Disclaimer
 

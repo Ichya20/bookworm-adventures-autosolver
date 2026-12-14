@@ -641,8 +641,8 @@
         </div>
 
         <div id="activeWordBox" class="active-word-box" data-state="empty">
-          <div id="activeWordTitle" class="active-word-title">Ready to Capture</div>
-          <div id="activeWordMeta" class="active-word-meta">Enter a battle in-game, then click Capture (F8).</div>
+          <div id="activeWordTitle" class="active-word-title">Ready (Arena &amp; Adventure)</div>
+          <div id="activeWordMeta" class="active-word-meta">Keep Auto: On to capture tiles automatically while the game has focus, or click Capture (F8).</div>
         </div>
 
         <div class="mode-row">
@@ -650,7 +650,7 @@
             <button id="sortLongestBtn" type="button" aria-pressed="true">Longest</button>
             <button id="sortDamageBtn" type="button" aria-pressed="false">Strongest</button>
           </div>
-          <button id="liveBtn" type="button" class="btn btn-util btn-toggled" aria-pressed="false">Auto: Off</button>
+          <button id="liveBtn" type="button" class="btn btn-util btn-toggled" aria-pressed="true" title="Capture tiles automatically whenever the game window has focus">Auto: On</button>
         </div>
 
         <div id="noticeLine" class="notice-line" role="alert" aria-live="assertive" hidden></div>
@@ -782,8 +782,7 @@
         sortBy: "longest",
         avoidPlagued: false,
         pinned: true,
-        liveWatch: false,
-        liveTimer: null,
+        liveWatch: true,
         lastBoardSig: "",
         stateVersion: 0,
         busy: false,
@@ -859,6 +858,12 @@
         state.pinned = Boolean(pinned);
         el.pinToggle.setAttribute("aria-pressed", String(state.pinned));
         el.pinToggle.textContent = state.pinned ? "Pin: On" : "Pin: Off";
+      }
+
+      function syncAutoButton(enabled) {
+        state.liveWatch = Boolean(enabled);
+        el.liveBtn.setAttribute("aria-pressed", String(state.liveWatch));
+        el.liveBtn.textContent = state.liveWatch ? "Auto: On" : "Auto: Off";
       }
 
       function updateGameStatus(found, title) {
@@ -951,8 +956,8 @@
         const cur = activeWord();
         if (!cur) {
           el.activeWordBox.dataset.state = "empty";
-          el.activeWordTitle.textContent = "Ready to Capture";
-          el.activeWordMeta.textContent = "Enter a battle in-game, then click Capture (F8).";
+          el.activeWordTitle.textContent = "Ready (Arena & Adventure)";
+          el.activeWordMeta.textContent = "Keep Auto: On to capture tiles automatically while the game has focus, or click Capture (F8).";
           syncActionButtons();
           return;
         }
@@ -1025,7 +1030,14 @@
         if (typeof data.pinned === "boolean") {
           syncPinButton(data.pinned);
         }
+        if (typeof data.auto_watch === "boolean") {
+          syncAutoButton(data.auto_watch);
+        }
         updateGameStatus(data.game_found, data.game_title);
+
+        if (isSilentPoll && data.game_found !== false && data.board_detected === false && state.words.length > 0) {
+          return;
+        }
 
         if (data.grid_png_b64) {
           el.boardPreview.src = "data:image/png;base64," + data.grid_png_b64;
@@ -1235,18 +1247,18 @@
         } catch (_) {}
       });
 
-      el.liveBtn.addEventListener("click", () => {
-        state.liveWatch = !state.liveWatch;
-        el.liveBtn.setAttribute("aria-pressed", String(state.liveWatch));
-        el.liveBtn.textContent = state.liveWatch ? "Auto: On" : "Auto: Off";
-        if (state.liveTimer) {
-          clearInterval(state.liveTimer);
-          state.liveTimer = null;
-        }
-        if (state.liveWatch) {
-          requestCapture(false, true);
-          state.liveTimer = setInterval(() => requestCapture(false, true), 1000);
-        }
+      el.liveBtn.addEventListener("click", async () => {
+        const nextWatch = !state.liveWatch;
+        syncAutoButton(nextWatch);
+        try {
+          const resp = await fetch("/api/autowatch", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ auto_watch: nextWatch })
+          });
+          const data = await resp.json();
+          if (typeof data.auto_watch === "boolean") syncAutoButton(data.auto_watch);
+        } catch (_) {}
       });
 
       function setSortMode(mode) {
@@ -1274,17 +1286,18 @@
           if (!resp.ok) return;
           const data = await resp.json();
           if (data.changed) {
-            applyPayload(data, false);
+            applyPayload(data, true);
           } else {
             updateGameStatus(data.game_found, data.game_title);
             if (typeof data.pinned === "boolean") syncPinButton(data.pinned);
+            if (typeof data.auto_watch === "boolean") syncAutoButton(data.auto_watch);
           }
         } catch (_) {}
       }
 
       renderGrid();
       pollBackendState();
-      setInterval(pollBackendState, 700);
+      setInterval(pollBackendState, 400);
     })();
   </script>
 </body>

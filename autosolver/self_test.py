@@ -170,7 +170,15 @@ def test_3_solver_speed_and_ranking(assets: GameAssets) -> None:
 def test_4_http_api_and_ui() -> None:
     port = 18765
     proc = subprocess.Popen(
-        [sys.executable, str(HERE / "app.py"), "--port", str(port), "--no-browser", "--no-hotkeys"],
+        [
+            sys.executable,
+            str(HERE / "app.py"),
+            "--port",
+            str(port),
+            "--no-browser",
+            "--no-hotkeys",
+            "--no-autowatch",
+        ],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -197,6 +205,20 @@ def test_4_http_api_and_ui() -> None:
             assert resp.status == 200
             st = json.loads(resp.read().decode("utf-8"))
             assert st["raw_word_count"] == 167624
+            assert st["auto_watch"] is True
+
+        # Check POST /api/autowatch toggle (False -> True)
+        for target_watch in (False, True):
+            aw_req = urllib.request.Request(
+                base + "/api/autowatch",
+                data=json.dumps({"auto_watch": target_watch}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(aw_req, timeout=2.0) as resp:
+                assert resp.status == 200
+                aw_res = json.loads(resp.read().decode("utf-8"))
+                assert aw_res["ok"] is True and aw_res["auto_watch"] is target_watch
 
         # Check POST /api/solve
         manual_tiles = [
@@ -279,7 +301,7 @@ def test_4_http_api_and_ui() -> None:
                 assert tok not in txt, f"Leftover Indonesian token {tok!r} found in {fname}"
 
         print(
-            f"[TEST 4] PASS - HTTP API 200 OK (/api/state, /api/solve, /api/capture, /api/pin, /api/show), "
+            f"[TEST 4] PASS - HTTP API 200 OK (/api/state, /api/autowatch, /api/solve, /api/capture, /api/pin, /api/show), "
             f"LexAutoSolver.exe GUI subsystem={subsystem}, full English, 0 em-dashes, game_found={cap['game_found']}."
         )
     finally:
@@ -343,12 +365,79 @@ def test_5_windowed_dpi_and_real_screenshot(assets: GameAssets) -> None:
     )
 
 
+def test_6_arena_focus_fade_preservation(assets: GameAssets) -> None:
+    import app as app_mod
+
+    # Simulate Arena mode focus-loss fade (10% tile alpha over dark empty slots).
+    faded_canvas = np.full((600, 800, 3), [35, 90, 140], dtype=np.uint8)
+    faded_canvas[309:600, 0:800] = assets.ui_bottom2_rgb
+    dark_slot = np.full((50, 50, 3), [16, 12, 4], dtype=np.float32)
+    for i, ch in enumerate("QUARTZEENSINGLED"):
+        r, c = divmod(i, 4)
+        cell = render_synthetic_tile(assets, "normal", ch, shift_x=0, shift_y=0, with_pips=True).astype(
+            np.float32
+        )
+        blended = (0.10 * cell + 0.90 * dark_slot).astype(np.uint8)
+        faded_canvas[309 + r * 50 : 309 + (r + 1) * 50, 301 + c * 50 : 301 + (c + 1) * 50] = blended
+
+    res_faded = analyze_grid_from_canvas(assets, faded_canvas)
+    assert res_faded["board_detected"] is False or res_faded["mean_confidence"] < 0.78, (
+        f"Faded Arena board should be rejected: detected={res_faded['board_detected']}, "
+        f"conf={res_faded['mean_confidence']}"
+    )
+
+    service = app_mod.SolverService(assets)
+    manual_tiles = [
+        {"index": i, "row": i // 4, "col": i % 4, "letter": ch, "kind": "normal", "confidence": 1.0}
+        for i, ch in enumerate("QUARTZEENSINGLED")
+    ]
+    solved = service.solve_manual(manual_tiles, sort_by="longest")
+    assert solved["words"], "Manual solve must produce cached words before testing preservation"
+    before_ver = service.state_version
+    before_top = solved["words"][0]["word"]
+
+    orig_find = app_mod.find_game_window
+    orig_fg = app_mod.is_window_foreground
+    orig_cap = app_mod.capture_game_canvas
+    try:
+        # Case A: Game unfocused (Arena paused) must skip without touching cached words.
+        app_mod.find_game_window = lambda: {
+            "hwnd": 12345,
+            "title": "Bookworm Adventures Deluxe 1.0",
+            "is_minimized": False,
+        }
+        app_mod.is_window_foreground = lambda _hwnd: False
+        assert service.poll_focused_game_once() is False
+        assert service.state_version == before_ver
+        assert service.last_payload["words"][0]["word"] == before_top
+
+        # Case B: Mid-fade frame while regaining focus must also be ignored.
+        app_mod.is_window_foreground = lambda _hwnd: True
+        app_mod.capture_game_canvas = lambda _hwnd, bring_to_front=False, reset_selection=False: (
+            faded_canvas,
+            {"hwnd": 12345, "screen_x": 0, "screen_y": 0, "vp_w": 800, "vp_h": 600},
+        )
+        assert service.poll_focused_game_once() is False
+        assert service.state_version == before_ver
+        assert service.last_payload["words"][0]["word"] == before_top
+    finally:
+        app_mod.find_game_window = orig_find
+        app_mod.is_window_foreground = orig_fg
+        app_mod.capture_game_canvas = orig_cap
+
+    print(
+        f"[TEST 6] PASS - Arena 10% alpha fade rejected (detected={res_faded['board_detected']}, "
+        f"conf={res_faded['mean_confidence']}), cached board ({before_top}) preserved across focus loss."
+    )
+
+
 def main() -> int:
     assets = test_1_pak_and_dictionary()
     test_2_recognizer_benchmark(assets)
     test_3_solver_speed_and_ranking(assets)
     test_4_http_api_and_ui()
     test_5_windowed_dpi_and_real_screenshot(assets)
+    test_6_arena_focus_fade_preservation(assets)
     print("ALL TESTS PASSED.")
     return 0
 

@@ -24,12 +24,14 @@ from vision_win32 import (
     VK_F8,
     VK_F9,
     analyze_grid_from_canvas,
+    capture_arena_burst,
     capture_game_canvas,
     click_word_in_game,
     dock_and_pin_solver_window,
     find_game_window,
     find_solver_window,
     is_vk_pressed,
+    is_window_foreground,
 )
 
 
@@ -44,9 +46,17 @@ class SolverService:
         self.last_sort_by: str = "longest"
         self.last_avoid_plagued: bool = False
         self.pinned: bool = True
+        self.auto_watch: bool = True
+        self.last_board_sig: str = ""
+        self._action_epoch: int = 0
+        self._pause_watch_until: float = 0.0
         self.last_client_ping: float = time.monotonic()
         self.client_connected_once: bool = False
         self.server_url: str = ""
+
+    @staticmethod
+    def _make_sig(tiles: list[dict[str, Any]]) -> str:
+        return ",".join(f"{t.get('letter', '')}:{t.get('kind', '')}" for t in tiles)
 
     def capture_and_solve(
         self,
@@ -57,6 +67,7 @@ class SolverService:
         bring_to_front: bool = False,
     ) -> dict[str, Any]:
         with self.lock:
+            self._action_epoch += 1
             eff_sort = sort_by if sort_by in ("longest", "damage") else self.last_sort_by
             eff_avoid = self.last_avoid_plagued if avoid_plagued is None else bool(avoid_plagued)
             self.last_sort_by = eff_sort
@@ -70,6 +81,7 @@ class SolverService:
                     "game_title": "",
                     "board_detected": False,
                     "pinned": self.pinned,
+                    "auto_watch": self.auto_watch,
                     "raw_word_count": self.assets.raw_word_count,
                     "error": "Bookworm Adventures Deluxe window not found. Open the game first, or use manual input under More Options.",
                     "state_version": self.state_version + 1,
@@ -79,9 +91,9 @@ class SolverService:
                 return payload
 
             try:
-                canvas, viewport = capture_game_canvas(
+                canvas, viewport, analysis = capture_arena_burst(
+                    self.assets,
                     win["hwnd"],
-                    bring_to_front=bring_to_front,
                     reset_selection=reset_selection,
                 )
             except Exception as exc:
@@ -91,6 +103,7 @@ class SolverService:
                     "game_title": win["title"],
                     "board_detected": False,
                     "pinned": self.pinned,
+                    "auto_watch": self.auto_watch,
                     "raw_word_count": self.assets.raw_word_count,
                     "error": f"Failed to capture game screen: {exc}",
                     "state_version": self.state_version + 1,
@@ -100,8 +113,9 @@ class SolverService:
                 return payload
 
             self.last_viewport = viewport
-            analysis = analyze_grid_from_canvas(self.assets, canvas)
             self.last_grid_box = analysis.get("grid_box")
+            if analysis["board_detected"]:
+                self.last_board_sig = self._make_sig(analysis["tiles"])
             solved = (
                 solve_board(
                     self.assets,
@@ -121,6 +135,7 @@ class SolverService:
                 "game_found": True,
                 "game_title": win["title"],
                 "pinned": self.pinned,
+                "auto_watch": self.auto_watch,
                 "raw_word_count": self.assets.raw_word_count,
                 "state_version": self.state_version,
                 **analysis,
@@ -161,6 +176,7 @@ class SolverService:
                 "board_detected": True,
                 "manual_mode": True,
                 "pinned": self.pinned,
+                "auto_watch": self.auto_watch,
                 "raw_word_count": self.assets.raw_word_count,
                 "tiles": tiles,
                 "state_version": self.state_version,
@@ -171,6 +187,7 @@ class SolverService:
 
     def act_in_game(self, tile_indices: list[int], auto_attack: bool = False) -> dict[str, Any]:
         with self.lock:
+            self._action_epoch += 1
             if not tile_indices:
                 return {"ok": False, "error": "Tile index list is empty."}
             if self.last_viewport is None:
@@ -187,6 +204,9 @@ class SolverService:
                     grid_box=self.last_grid_box,
                     restore_topmost=self.pinned,
                 )
+                self._action_epoch += 1
+                if auto_attack:
+                    self._pause_watch_until = time.monotonic() + 0.65
                 return {
                     "ok": True,
                     "message": (
@@ -205,6 +225,86 @@ class SolverService:
                 pinned=self.pinned, reposition=bool(reposition), activate=False
             )
             return {"ok": True, "window_found": found, "pinned": self.pinned}
+
+    def set_auto_watch(self, enabled: bool) -> dict[str, Any]:
+        with self.lock:
+            self.auto_watch = bool(enabled)
+            return {"ok": True, "auto_watch": self.auto_watch}
+
+    def poll_focused_game_once(self) -> bool:
+        """Silently capture and cache the board only while the game has focus and tiles are opaque."""
+        if not self.auto_watch or self.lock.locked() or time.monotonic() < self._pause_watch_until:
+            return False
+
+        win = find_game_window()
+        if win is None or win["is_minimized"] or not is_window_foreground(win["hwnd"]):
+            return False
+
+        epoch = self._action_epoch
+        try:
+            canvas, viewport = capture_game_canvas(
+                win["hwnd"], bring_to_front=False, reset_selection=False
+            )
+        except Exception:
+            return False
+
+        analysis = analyze_grid_from_canvas(self.assets, canvas)
+        if (
+            not analysis["board_detected"]
+            or analysis["usable_count"] < 8
+            or analysis["mean_confidence"] < 0.78
+        ):
+            return False
+
+        sig = self._make_sig(analysis["tiles"])
+        if sig == self.last_board_sig:
+            return False
+
+        # Wait briefly so newly dropped Arena tiles finish settling before caching.
+        time.sleep(0.08)
+        if not is_window_foreground(win["hwnd"]) or self._action_epoch != epoch:
+            return False
+        try:
+            canvas2, viewport2 = capture_game_canvas(
+                win["hwnd"], bring_to_front=False, reset_selection=False
+            )
+            analysis2 = analyze_grid_from_canvas(self.assets, canvas2)
+            if (
+                analysis2["board_detected"]
+                and analysis2["usable_count"] >= 8
+                and analysis2["mean_confidence"] >= 0.78
+            ):
+                canvas, viewport, analysis = canvas2, viewport2, analysis2
+                sig = self._make_sig(analysis["tiles"])
+        except Exception:
+            pass
+
+        with self.lock:
+            if not self.auto_watch or self._action_epoch != epoch or sig == self.last_board_sig:
+                return False
+            solved = solve_board(
+                self.assets,
+                analysis["tiles"],
+                sort_by=self.last_sort_by,
+                avoid_plagued=self.last_avoid_plagued,
+                limit=100,
+            )
+            self.last_viewport = viewport
+            self.last_grid_box = analysis.get("grid_box")
+            self.last_board_sig = sig
+            self.state_version += 1
+            self.last_payload = {
+                "ok": True,
+                "game_found": True,
+                "game_title": win["title"],
+                "pinned": self.pinned,
+                "auto_watch": self.auto_watch,
+                "raw_word_count": self.assets.raw_word_count,
+                "state_version": self.state_version,
+                **analysis,
+                **solved,
+            }
+            return True
 
     def show_window(self) -> dict[str, Any]:
         with self.lock:
@@ -226,6 +326,7 @@ class SolverService:
                 snap = dict(self.last_payload)
                 snap["changed"] = True
                 snap["pinned"] = self.pinned
+                snap["auto_watch"] = self.auto_watch
                 snap["game_found"] = win is not None
                 if win:
                     snap["game_title"] = win["title"]
@@ -234,6 +335,7 @@ class SolverService:
                 "changed": False,
                 "state_version": self.state_version,
                 "pinned": self.pinned,
+                "auto_watch": self.auto_watch,
                 "game_found": win is not None,
                 "game_title": win["title"] if win else "",
                 "raw_word_count": self.assets.raw_word_count,
@@ -324,6 +426,11 @@ def make_handler(service: SolverService, ui_html: bytes):
                 self._send_json(res)
                 return
 
+            if parsed.path == "/api/autowatch":
+                res = service.set_auto_watch(bool(body.get("auto_watch", True)))
+                self._send_json(res)
+                return
+
             if parsed.path == "/api/show":
                 res = service.show_window()
                 self._send_json(res)
@@ -344,7 +451,7 @@ def start_hotkey_thread(service: SolverService, stop_event: threading.Event) -> 
             if f8 and not prev_f8:
                 service.capture_and_solve(reset_selection=False)
             elif f9 and not prev_f9:
-                res = service.capture_and_solve(reset_selection=True, bring_to_front=True)
+                res = service.capture_and_solve(reset_selection=False, bring_to_front=True)
                 words = res.get("words") or []
                 if res.get("board_detected") and words:
                     service.act_in_game(words[0]["tile_indices"], auto_attack=True)
@@ -353,6 +460,20 @@ def start_hotkey_thread(service: SolverService, stop_event: threading.Event) -> 
             time.sleep(0.06)
 
     t = threading.Thread(target=_worker, daemon=True, name="hotkey-listener")
+    t.start()
+    return t
+
+
+def start_focus_watcher_thread(service: SolverService, stop_event: threading.Event) -> threading.Thread:
+    def _worker() -> None:
+        while not stop_event.is_set():
+            try:
+                service.poll_focused_game_once()
+            except Exception:
+                pass
+            stop_event.wait(0.30)
+
+    t = threading.Thread(target=_worker, daemon=True, name="arena-focus-watcher")
     t.start()
     return t
 
@@ -434,6 +555,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-browser", action="store_true", help="Do not open browser window automatically")
     parser.add_argument("--no-hotkeys", action="store_true", help="Disable global F8/F9 hotkey listener")
     parser.add_argument(
+        "--no-autowatch",
+        action="store_true",
+        help="Disable background focus-aware auto-capture watcher",
+    )
+    parser.add_argument(
         "--app-lifecycle",
         action="store_true",
         help="Shut down server automatically after UI window closes",
@@ -459,6 +585,8 @@ def main(argv: list[str] | None = None) -> int:
     stop_event = threading.Event()
     if not args.no_hotkeys:
         start_hotkey_thread(service, stop_event)
+    if not args.no_autowatch:
+        start_focus_watcher_thread(service, stop_event)
     if args.app_lifecycle:
         start_lifecycle_watchdog(service, server, stop_event)
 
