@@ -59,18 +59,24 @@ def test_1_pak_and_dictionary() -> GameAssets:
     t0 = time.perf_counter()
     assets = GameAssets()
     elapsed = time.perf_counter() - t0
-    assert elapsed < 1.2, f"main.pak load took {elapsed:.3f}s (expected < 1.2s)"
-    assert assets.raw_word_count == 167624, f"Expected 167624 words, got {assets.raw_word_count}"
+    assert elapsed < 1.5, f"main.pak load took {elapsed:.3f}s (expected < 1.5s)"
+    assert assets.raw_word_count in (167624, 191743), (
+        f"Unexpected main.pak word count: {assets.raw_word_count}"
+    )
+    assert len(assets.glyphs) == 27 and "?" in assets.glyph_map, (
+        f"Expected 27 glyphs (A-Z + ?), got {len(assets.glyphs)}"
+    )
 
     by_word = dict(zip(assets.display_words, assets.tokens_list))
-    for must_have in ("QUEEN", "QUARTZ", "AARDVARK", "ZYZZYVA"):
+    must_words = ("QUEEN", "QUARTZ", "AARDVARK", "ABACIST" if assets.edition == "vol2" else "ZYZZYVA")
+    for must_have in must_words:
         assert must_have in by_word, f"Missing expected word {must_have}"
     assert "QAT" not in by_word and "QI" not in by_word, "Non-QU Q words must be excluded"
     assert by_word["QUEEN"] == "QEEN" and len("QUEEN") == 5
 
     print(
-        f"[TEST 1] PASS - main.pak loaded in {elapsed*1000:.0f} ms, "
-        f"{assets.raw_word_count} raw words ({len(assets.display_words)} playable)."
+        f"[TEST 1] PASS - main.pak ({assets.edition}) loaded in {elapsed*1000:.0f} ms, "
+        f"{assets.raw_word_count} raw words ({len(assets.display_words)} playable), 27 glyphs (A-Z + ?)."
     )
     return assets
 
@@ -148,7 +154,7 @@ def test_3_solver_speed_and_ranking(assets: GameAssets) -> None:
     assert lens == sorted(lens, reverse=True), "Longest sort is not descending by char_len"
 
     # Verify QUEEN specifically picks Diamond E (index 6) and normal E (index 14), skipping Smashed E (index 7).
-    res_queen = solve_board(assets, tiles, sort_by="damage", query="QUEEN", limit=10)
+    res_queen = solve_board(assets, tiles, sort_by="damage", query="QUEEN", limit=50)
     queen = next((w for w in res_queen["words"] if w["word"] == "QUEEN"), None)
     assert queen is not None, "QUEEN was not found"
     assert queen["char_len"] == 5 and queen["tile_len"] == 4
@@ -204,7 +210,8 @@ def test_4_http_api_and_ui() -> None:
         with urllib.request.urlopen(base + "/api/state?since=0", timeout=2.0) as resp:
             assert resp.status == 200
             st = json.loads(resp.read().decode("utf-8"))
-            assert st["raw_word_count"] == 167624
+            assert st["raw_word_count"] in (167624, 191743)
+            assert st["game_edition"] in ("vol1", "vol2")
             assert st["auto_watch"] is True
 
         # Check POST /api/autowatch toggle (False -> True)
@@ -431,6 +438,112 @@ def test_6_arena_focus_fade_preservation(assets: GameAssets) -> None:
     )
 
 
+def _render_glyph_on_bg(
+    assets: GameAssets,
+    bg_rgb: np.ndarray,
+    letter: str,
+    shift_x: int = 2,
+    shift_y: int = 2,
+    with_pips: bool = True,
+) -> np.ndarray:
+    tile = bg_rgb.copy()
+    g = assets.glyph_map[letter]
+    dx0 = max(0, min(50 - g.raw_mk.shape[1], (50 - g.width) // 2 + g.ox + shift_x))
+    dy0 = shift_y
+    rh, rw = g.raw_mk.shape
+    x1, y1 = min(50, dx0 + rw), min(50, dy0 + rh)
+    alpha = g.raw_mk[: y1 - dy0, : x1 - dx0, None].astype(np.float32) / 255.0
+    tile[dy0:y1, dx0:x1] = (
+        tile[dy0:y1, dx0:x1] * (1.0 - alpha) + g.raw_fg[: y1 - dy0, : x1 - dx0] * alpha
+    ).astype(np.uint8)
+    if with_pips:
+        p_a = assets.pips_mk[:, :11, None].astype(np.float32) / 255.0
+        for px in (24, 30, 36):
+            tile[37:48, px : px + 11] = (
+                tile[37:48, px : px + 11] * (1.0 - p_a) + assets.pips_fg[:, :11] * p_a
+            ).astype(np.uint8)
+    return tile
+
+
+def test_7_vol2_wildcards_and_tiles(assets: GameAssets) -> None:
+    # 1. Verify Rainbow (?), Cursed, Warped, and Fire Vol. 2 tile recognition.
+    def make_bg(kind: str, body_rgb: list[int], border_rgb: list[int]) -> np.ndarray:
+        if kind in assets.tile_bg_images:
+            return assets.tile_bg_images[kind].copy()
+        arr = np.full((50, 50, 3), body_rgb, dtype=np.uint8)
+        arr[:8, :] = border_rgb
+        arr[42:, :] = border_rgb
+        return arr
+
+    rainbow_cell = _render_glyph_on_bg(
+        assets, make_bg("rainbow", [250, 250, 255], [255, 100, 80]), "?", with_pips=False
+    )
+    rch, rkind, rsc = recognize_tile_50x50(assets, rainbow_cell)
+    assert rch == "?" and rkind == "rainbow", f"Rainbow tile mismatch: {(rch, rkind, rsc)}"
+
+    for expected_kind, body_rgb, border_rgb in (
+        ("cursed", [229, 151, 87], [255, 187, 142]),
+        ("warped", [226, 212, 124], [250, 248, 80]),
+        ("fire", [225, 125, 1], [255, 252, 0]),
+    ):
+        bg = make_bg(expected_kind, body_rgb, border_rgb)
+        for ch in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+            cell = _render_glyph_on_bg(assets, bg, ch, with_pips=True)
+            p_ch, p_kind, _ = recognize_tile_50x50(assets, cell)
+            assert p_ch == ch and p_kind == expected_kind, (
+                f"Vol. 2 {expected_kind}/{ch} mismatch: got {(p_ch, p_kind)}"
+            )
+
+    # 2. Verify fast 1-wildcard Rainbow (?) solver speed and exact tile placement.
+    wild_board = list("QUART?EENSINGLED")
+    tiles = [
+        {
+            "index": i,
+            "row": i // 4,
+            "col": i % 4,
+            "letter": ch,
+            "kind": "rainbow" if ch == "?" else "normal",
+            "confidence": 1.0,
+        }
+        for i, ch in enumerate(wild_board)
+    ]
+    t0 = time.perf_counter()
+    res_wild = solve_board(assets, tiles, sort_by="longest", limit=50)
+    wild_ms = (time.perf_counter() - t0) * 1000.0
+    assert wild_ms < 55.0, f"Wildcard solve took {wild_ms:.2f} ms (expected < 55 ms)"
+    assert res_wild["total_found"] > 500
+
+    res_qz = solve_board(assets, tiles, sort_by="longest", query="QUARTZ", limit=10)
+    quartz = next((w for w in res_qz["words"] if w["word"] == "QUARTZ"), None)
+    assert quartz is not None, "QUARTZ should be solvable using Rainbow (?) for missing Z"
+    assert quartz["tile_indices"][-1] == 5, f"Rainbow tile (5) must fill Z slot: {quartz['tile_indices']}"
+    assert "Rainbow (?=Z)" in quartz["gems_used"], f"Missing Rainbow annotation: {quartz['gems_used']}"
+
+    # 3. Verify Rainbow (?) substituting for Qu tile, 3-gem Rainbow craft notice, and Cursed avoidance.
+    gem_tiles = [
+        {"index": 0, "row": 0, "col": 0, "letter": "?", "kind": "rainbow", "confidence": 1.0},
+        {"index": 1, "row": 0, "col": 1, "letter": "E", "kind": "diamond", "confidence": 1.0},
+        {"index": 2, "row": 0, "col": 2, "letter": "E", "kind": "ruby", "confidence": 1.0},
+        {"index": 3, "row": 0, "col": 3, "letter": "N", "kind": "emerald", "confidence": 1.0},
+        {"index": 4, "row": 1, "col": 0, "letter": "T", "kind": "cursed", "confidence": 1.0},
+    ]
+    res_q = solve_board(assets, gem_tiles, sort_by="damage", query="QUEEN", limit=5)
+    queen = next((w for w in res_q["words"] if w["word"] == "QUEEN"), None)
+    assert queen is not None and queen["tile_indices"][0] == 0
+    assert "Rainbow (?=Qu)" in queen["gems_used"]
+    assert "3+ Gems (Crafts Rainbow!)" in queen["gems_used"]
+
+    res_no_curse = solve_board(assets, gem_tiles, avoid_plagued=True, query="TEEN", limit=5)
+    assert all(4 not in w["tile_indices"] for w in res_no_curse["words"]), (
+        "avoid_plagued=True must exclude Cursed tile (4)"
+    )
+
+    print(
+        f"[TEST 7] PASS - Vol. 2 Rainbow (?)/Cursed/Warped/Fire recognized, "
+        f"wildcard solve ({res_wild['total_found']} words) in {wild_ms:.2f} ms, 3-gem craft & Cursed filter verified."
+    )
+
+
 def main() -> int:
     assets = test_1_pak_and_dictionary()
     test_2_recognizer_benchmark(assets)
@@ -438,6 +551,7 @@ def main() -> int:
     test_4_http_api_and_ui()
     test_5_windowed_dpi_and_real_screenshot(assets)
     test_6_arena_focus_fade_preservation(assets)
+    test_7_vol2_wildcards_and_tiles(assets)
     print("ALL TESTS PASSED.")
     return 0
 

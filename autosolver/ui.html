@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Lex Auto-Solver</title>
+  <title>Lex Auto-Solver - Bookworm Adventures</title>
   <style>
     :root {
       --bg: #f5efe0;
@@ -356,6 +356,27 @@
       border-color: var(--brass);
     }
 
+    .tile-btn[data-kind="rainbow"] {
+      background: var(--brass-bg);
+      border-width: 2px;
+      border-color: var(--brass);
+      color: var(--ink);
+    }
+
+    .tile-btn[data-kind="cursed"],
+    .tile-btn[data-kind="plagued"] {
+      border-width: 2px;
+      border-style: dotted;
+      border-color: var(--accent);
+    }
+
+    .tile-btn[data-kind="warped"],
+    .tile-btn[data-kind="fire"] {
+      border-width: 2px;
+      border-style: dashed;
+      border-color: var(--brass);
+    }
+
     .tile-btn.highlighted {
       background: var(--accent);
       border-color: var(--accent-border);
@@ -676,12 +697,12 @@
             <button id="resetCaptureBtn" type="button" class="btn btn-util">Reset Selection &amp; Capture</button>
             <label for="avoidPlaguedInput" class="checkbox-label">
               <input id="avoidPlaguedInput" type="checkbox">
-              <span>Avoid plagued tiles</span>
+              <span>Avoid plagued &amp; cursed tiles</span>
             </label>
           </div>
 
           <form id="manualForm">
-            <label for="manualGridInput" class="field-label">Manual 16-letter input (Q counts as Qu)</label>
+            <label for="manualGridInput" class="field-label">Manual 16-tile input (A-Z, ? = Rainbow, Q = Qu)</label>
             <div class="extra-row">
               <input
                 id="manualGridInput"
@@ -690,7 +711,7 @@
                 maxlength="16"
                 autocomplete="off"
                 spellcheck="false"
-                placeholder="Example: AGSNNEOPIFFIPOUI"
+                placeholder="Example: QUARTZEENSINGLE?"
               >
               <button type="submit" class="btn btn-util">Solve</button>
             </div>
@@ -717,13 +738,14 @@
     <h2 id="tileDialogTitle">Edit Tile</h2>
     <form id="tileEditForm">
       <div class="modal-field">
-        <label for="tileLetterInput" class="field-label">Letter (A-Z, leave blank for empty)</label>
+        <label for="tileLetterInput" class="field-label">Letter (A-Z or ? for Rainbow, leave blank for empty)</label>
         <input id="tileLetterInput" type="text" maxlength="2" class="text-input" autocomplete="off">
       </div>
       <div class="modal-field">
         <label for="tileKindSelect" class="field-label">Tile Type</label>
         <select id="tileKindSelect" class="text-input">
           <option value="normal">Normal</option>
+          <option value="rainbow">Rainbow Wildcard (?)</option>
           <option value="diamond">Diamond (+100%)</option>
           <option value="crystal">Crystal (+50%)</option>
           <option value="ruby">Ruby (+35%)</option>
@@ -732,6 +754,9 @@
           <option value="emerald">Emerald (+20%)</option>
           <option value="amethyst">Amethyst (+15%)</option>
           <option value="topaz">Topaz (+15%)</option>
+          <option value="fire">Fire</option>
+          <option value="warped">Warped</option>
+          <option value="cursed">Cursed</option>
           <option value="plagued">Plagued</option>
           <option value="smashed">Smashed</option>
           <option value="locked">Locked</option>
@@ -756,7 +781,11 @@
         locked: "LCK",
         smashed: "SMS",
         plagued: "PLG",
+        cursed: "CRS",
+        warped: "WRP",
+        fire: "FIR",
         charred: "CHR",
+        rainbow: "WLD",
         diamond: "DIA",
         crystal: "CRY",
         ruby: "RBY",
@@ -866,11 +895,14 @@
         el.liveBtn.textContent = state.liveWatch ? "Auto: On" : "Auto: Off";
       }
 
-      function updateGameStatus(found, title) {
+      function updateGameStatus(found, title, rawWordCount) {
         state.gameFound = Boolean(found);
+        const countNote = rawWordCount
+          ? " (" + Number(rawWordCount).toLocaleString("en-US") + " words)"
+          : "";
         el.statusLine.textContent = found
-          ? "Game ready: " + (title || "Bookworm Adventures")
-          : "Game not open (manual mode ready)";
+          ? "Game ready: " + (title || "Bookworm Adventures") + countNote
+          : "Game not open (manual mode" + countNote + ")";
         syncActionButtons();
       }
 
@@ -889,6 +921,7 @@
 
       function displayLetter(tile) {
         if (tile.kind === "locked") return "X";
+        if (tile.kind === "rainbow" || tile.letter === "?") return "?";
         if (!tile.letter || tile.kind === "empty") return "-";
         return tile.letter === "Q" ? "Qu" : tile.letter;
       }
@@ -1033,7 +1066,7 @@
         if (typeof data.auto_watch === "boolean") {
           syncAutoButton(data.auto_watch);
         }
-        updateGameStatus(data.game_found, data.game_title);
+        updateGameStatus(data.game_found, data.game_title, data.raw_word_count);
 
         if (isSilentPoll && data.game_found !== false && data.board_detected === false && state.words.length > 0) {
           return;
@@ -1063,7 +1096,7 @@
           renderActiveWordBox(
             "error",
             "Game not open",
-            "Launch Bookworm Adventures Deluxe into a battle, or enter letters under More Options."
+            "Launch Bookworm Adventures (Vol. 1 or Vol. 2) into a battle, or enter letters under More Options."
           );
           return;
         }
@@ -1094,7 +1127,7 @@
             renderActiveWordBox(
               "empty",
               "No matching words",
-              "Check the letters on the 4x4 board or uncheck Avoid plagued tiles."
+              "Check the letters on the 4x4 board or uncheck Avoid plagued & cursed tiles."
             );
           }
         } else {
@@ -1190,11 +1223,14 @@
       el.tileEditForm.addEventListener("submit", (ev) => {
         ev.preventDefault();
         if (state.editingTileIdx === null) return;
-        let raw = el.tileLetterInput.value.trim().toUpperCase().replace(/[^A-Z]/g, "");
+        let raw = el.tileLetterInput.value.trim().toUpperCase().replace(/[^A-Z?]/g, "");
         if (raw === "QU") raw = "Q";
         if (raw.length > 1) raw = raw[0];
         let kind = el.tileKindSelect.value;
-        if (!raw && kind !== "locked") {
+        if (raw === "?" || kind === "rainbow") {
+          raw = "?";
+          kind = "rainbow";
+        } else if (!raw && kind !== "locked") {
           kind = "empty";
         } else if (raw && (kind === "empty" || kind === "locked")) {
           kind = "normal";
@@ -1208,7 +1244,7 @@
 
       el.manualForm.addEventListener("submit", (ev) => {
         ev.preventDefault();
-        const raw = el.manualGridInput.value.trim().toUpperCase().replace(/[^A-Z]/g, "");
+        const raw = el.manualGridInput.value.trim().toUpperCase().replace(/[^A-Z?]/g, "");
         if (raw.length < 3) {
           setNotice("Enter at least 3 letters in the manual input box.");
           return;
@@ -1220,7 +1256,7 @@
             row: Math.floor(i / 4),
             col: i % 4,
             letter: ch,
-            kind: ch ? "normal" : "empty",
+            kind: ch === "?" ? "rainbow" : (ch ? "normal" : "empty"),
             confidence: ch ? 1.0 : 0.0
           };
         }
@@ -1288,7 +1324,7 @@
           if (data.changed) {
             applyPayload(data, true);
           } else {
-            updateGameStatus(data.game_found, data.game_title);
+            updateGameStatus(data.game_found, data.game_title, data.raw_word_count);
             if (typeof data.pinned === "boolean") syncPinButton(data.pinned);
             if (typeof data.auto_watch === "boolean") syncAutoButton(data.auto_watch);
           }

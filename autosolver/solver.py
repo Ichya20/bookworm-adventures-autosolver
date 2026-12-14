@@ -71,13 +71,27 @@ def _tile_priority(tile: dict[str, Any]) -> tuple[int, float, int]:
     kind = tile.get("kind", "normal")
     if kind in GEM_BONUS:
         return (0, -GEM_BONUS[kind][0], int(tile["index"]))
-    if kind in ("normal", "charred", "fire"):
+    if kind == "fire":
+        return (1, -0.02, int(tile["index"]))
+    if kind == "warped":
+        return (1, -0.01, int(tile["index"]))
+    if kind in ("normal", "charred"):
         return (1, 0.0, int(tile["index"]))
-    if kind == "plagued":
+    if kind == "cursed":
         return (2, 0.0, int(tile["index"]))
+    if kind == "plagued":
+        return (2, 0.5, int(tile["index"]))
     if kind == "smashed":
         return (3, 0.0, int(tile["index"]))
     return (4, 0.0, int(tile["index"]))
+
+
+def _popcount_u32(arr: np.ndarray) -> np.ndarray:
+    x = arr - ((arr >> np.uint32(1)) & np.uint32(0x55555555))
+    x = (x & np.uint32(0x33333333)) + ((x >> np.uint32(2)) & np.uint32(0x33333333))
+    return (
+        ((x + (x >> np.uint32(4))) & np.uint32(0x0F0F0F0F)) * np.uint32(0x01010101)
+    ) >> np.uint32(24)
 
 
 def solve_board(
@@ -90,35 +104,66 @@ def solve_board(
     limit: int = 100,
 ) -> dict[str, Any]:
     buckets: list[list[dict[str, Any]]] = [[] for _ in range(26)]
+    wild_tiles: list[dict[str, Any]] = []
     for t in tiles:
         letter = str(t.get("letter", "")).strip().upper()
         if letter == "QU":
             letter = "Q"
         kind = str(t.get("kind", "normal")).strip().lower()
-        if not letter or len(letter) != 1 or not ("A" <= letter <= "Z"):
-            continue
         if kind in ("empty", "locked"):
             continue
-        if avoid_plagued and kind in ("plagued", "fire"):
+        if letter == "?" or kind == "rainbow":
+            wild_tiles.append(t)
+            continue
+        if not letter or len(letter) != 1 or not ("A" <= letter <= "Z"):
+            continue
+        if avoid_plagued and kind in ("plagued", "cursed"):
             continue
         buckets[ord(letter) - 65].append(t)
 
     avail_char: dict[str, int] = {}
     buckets_char: dict[str, list[dict[str, Any]]] = {}
-    board_mask = 0
+    bm1 = 0
+    bm2 = 0
+    bm3 = 0
     for ch_idx in range(26):
         if buckets[ch_idx]:
             buckets[ch_idx].sort(key=_tile_priority)
             ch = chr(65 + ch_idx)
             buckets_char[ch] = buckets[ch_idx]
-            avail_char[ch] = len(buckets[ch_idx])
-            board_mask |= 1 << ch_idx
+            cnt_b = len(buckets[ch_idx])
+            avail_char[ch] = cnt_b
+            bit = 1 << ch_idx
+            bm1 |= bit
+            if cnt_b >= 2:
+                bm2 |= bit
+                if cnt_b >= 3:
+                    bm3 |= bit
 
-    if board_mask == 0:
+    wild_count = len(wild_tiles)
+    total_usable = sum(avail_char.values()) + wild_count
+    if total_usable == 0:
         return {"total_found": 0, "words": []}
 
-    inv_mask = np.uint32((~board_mask) & 0x3FFFFFF)
-    cand_indices = np.flatnonzero((assets.word_masks & inv_mask) == 0)
+    inv_bm1 = np.uint32((~bm1) & 0x3FFFFFF)
+    inv_bm2 = np.uint32((~bm2) & 0x3FFFFFF)
+    inv_bm3 = np.uint32((~bm3) & 0x3FFFFFF)
+    miss1 = assets.word_masks & inv_bm1
+    miss2 = assets.repeat_masks & inv_bm2
+    miss3 = assets.triple_masks & inv_bm3
+    len_ok = assets.token_lens <= np.uint8(min(16, total_usable))
+    if wild_count == 0:
+        cand_indices = np.flatnonzero(len_ok & (miss1 == 0) & (miss2 == 0) & (miss3 == 0))
+    elif wild_count == 1:
+        overlap = (miss1 & miss2) | (miss2 & miss3)
+        union = miss1 | miss2 | miss3
+        cand_indices = np.flatnonzero(
+            len_ok & (overlap == 0) & ((union & (union - np.uint32(1))) == 0)
+        )
+    else:
+        miss_lb = _popcount_u32(miss1) + _popcount_u32(miss2) + _popcount_u32(miss3)
+        cand_indices = np.flatnonzero(len_ok & (miss_lb <= np.uint32(wild_count)))
+
     q_upper = query.strip().upper()
     min_len = max(3, int(min_len))
 
@@ -136,33 +181,32 @@ def solve_board(
         letter_weights_prefix[ch] = w_pref
         letter_gem_prefix[ch] = g_pref
 
-    scored: list[tuple[float, int, str, str, int]] = []
     display_words = assets.display_words
     tokens_list = assets.tokens_list
     ceil_fn = math.ceil
+    avail_get = avail_char.get
 
-    for idx in cand_indices.tolist():
+    def _score_idx(idx: int) -> tuple[float, int, str, str, int] | None:
         disp = display_words[idx]
-        wlen = len(disp)
-        if wlen < min_len:
-            continue
-        if q_upper and q_upper not in disp:
-            continue
-
         tokens = tokens_list[idx]
         weight_sum = 0.0
         gem_mult = 0.0
-        ok = True
+        wild_needed = 0
         for ch in set(tokens):
             cnt = tokens.count(ch)
-            if cnt > avail_char[ch]:
-                ok = False
-                break
-            weight_sum += letter_weights_prefix[ch][cnt]
-            gem_mult += letter_gem_prefix[ch][cnt]
-        if not ok:
-            continue
-
+            have = avail_get(ch, 0)
+            if cnt <= have:
+                weight_sum += letter_weights_prefix[ch][cnt]
+                gem_mult += letter_gem_prefix[ch][cnt]
+            else:
+                wild_needed += cnt - have
+                if wild_needed > wild_count:
+                    return None
+                if have:
+                    weight_sum += letter_weights_prefix[ch][have]
+                    gem_mult += letter_gem_prefix[ch][have]
+        if wild_needed:
+            weight_sum += float(wild_needed)
         if weight_sum <= 0.0:
             est_hearts = 0.0
             adj_len = 0
@@ -173,28 +217,81 @@ def solve_board(
             elif adj_len < 1:
                 adj_len = 1
             est_hearts = round(DAMAGE_BY_ADJ_LEN[adj_len] * (1.0 + gem_mult), 2)
+        return (est_hearts, len(disp), disp, tokens, adj_len)
 
-        scored.append((est_hearts, wlen, disp, tokens, adj_len))
-
-    total_found = len(scored)
+    scored: list[tuple[float, int, str, str, int]] = []
     if sort_by == "damage":
+        for idx in cand_indices.tolist():
+            disp = display_words[idx]
+            if len(disp) < min_len:
+                continue
+            if q_upper and q_upper not in disp:
+                continue
+            entry = _score_idx(idx)
+            if entry is not None:
+                scored.append(entry)
+        total_found = len(scored)
         scored.sort(key=lambda r: (-r[0], -r[1], r[2]))
     else:
-        scored.sort(key=lambda r: (-r[1], -r[0], r[2]))
+        by_len: list[list[int]] = [[] for _ in range(33)]
+        total_found = 0
+        for idx in cand_indices.tolist():
+            disp = display_words[idx]
+            wlen = len(disp)
+            if wlen < min_len:
+                continue
+            if q_upper and q_upper not in disp:
+                continue
+            tokens = tokens_list[idx]
+            if len(tokens) >= 4 or wild_count >= 2:
+                wild_needed = 0
+                ok = True
+                for ch in set(tokens):
+                    diff = tokens.count(ch) - avail_get(ch, 0)
+                    if diff > 0:
+                        wild_needed += diff
+                        if wild_needed > wild_count:
+                            ok = False
+                            break
+                if not ok:
+                    continue
+            by_len[wlen if wlen <= 32 else 32].append(idx)
+            total_found += 1
+
+        for length in range(32, min_len - 1, -1):
+            bucket = by_len[length]
+            if not bucket:
+                continue
+            chunk = [e for idx in bucket if (e := _score_idx(idx)) is not None]
+            chunk.sort(key=lambda r: (-r[0], r[2]))
+            scored.extend(chunk)
+            if len(scored) >= limit:
+                break
 
     results: list[dict[str, Any]] = []
     for est_hearts, wlen, disp, tokens, adj_len in scored[:limit]:
         cursors: dict[str, int] = {}
+        wild_cursor = 0
         tile_indices: list[int] = []
         gems_used: list[str] = []
+        distinct_gems: set[str] = set()
         for tok in tokens:
             c = cursors.get(tok, 0)
-            tile = buckets_char[tok][c]
-            cursors[tok] = c + 1
-            tile_indices.append(int(tile["index"]))
-            kind = str(tile.get("kind", "normal"))
-            if kind in GEM_BONUS:
-                gems_used.append(GEM_BONUS[kind][1])
+            if c < avail_get(tok, 0):
+                tile = buckets_char[tok][c]
+                cursors[tok] = c + 1
+                tile_indices.append(int(tile["index"]))
+                kind = str(tile.get("kind", "normal"))
+                if kind in GEM_BONUS:
+                    gems_used.append(GEM_BONUS[kind][1])
+                    distinct_gems.add(kind)
+            else:
+                tile = wild_tiles[wild_cursor]
+                wild_cursor += 1
+                tile_indices.append(int(tile["index"]))
+                gems_used.append(f"Rainbow (?={'Qu' if tok == 'Q' else tok})")
+        if len(distinct_gems) >= 3:
+            gems_used.append("3+ Gems (Crafts Rainbow!)")
         results.append(
             {
                 "word": disp,

@@ -38,6 +38,7 @@ from vision_win32 import (
 class SolverService:
     def __init__(self, assets: GameAssets) -> None:
         self.assets = assets
+        self._assets_by_pak: dict[Path, GameAssets] = {assets.pak_path.resolve(): assets}
         self.lock = threading.Lock()
         self.last_viewport: dict[str, int] | None = None
         self.last_grid_box: list[int] | None = None
@@ -57,6 +58,26 @@ class SolverService:
     @staticmethod
     def _make_sig(tiles: list[dict[str, Any]]) -> str:
         return ",".join(f"{t.get('letter', '')}:{t.get('kind', '')}" for t in tiles)
+
+    def _sync_assets_for_window(self, win: dict[str, Any] | None) -> None:
+        """Hot-switch main.pak assets to match whichever Bookworm Adventures edition is running."""
+        if not win:
+            return
+        exe_path = str(win.get("exe_path") or "").strip()
+        if not exe_path:
+            return
+        try:
+            cand = (Path(exe_path).resolve().parent / "main.pak").resolve()
+            if not cand.is_file() or cand == self.assets.pak_path.resolve():
+                return
+            loaded = self._assets_by_pak.get(cand)
+            if loaded is None:
+                loaded = GameAssets(cand)
+                self._assets_by_pak[cand] = loaded
+            self.assets = loaded
+            self.last_board_sig = ""
+        except Exception:
+            pass
 
     def capture_and_solve(
         self,
@@ -79,16 +100,19 @@ class SolverService:
                     "ok": False,
                     "game_found": False,
                     "game_title": "",
+                    "game_edition": self.assets.edition,
                     "board_detected": False,
                     "pinned": self.pinned,
                     "auto_watch": self.auto_watch,
                     "raw_word_count": self.assets.raw_word_count,
-                    "error": "Bookworm Adventures Deluxe window not found. Open the game first, or use manual input under More Options.",
+                    "error": "Bookworm Adventures (Vol. 1 or Vol. 2) window not found. Open the game first, or use manual input under More Options.",
                     "state_version": self.state_version + 1,
                 }
                 self.state_version += 1
                 self.last_payload = payload
                 return payload
+
+            self._sync_assets_for_window(win)
 
             try:
                 canvas, viewport, analysis = capture_arena_burst(
@@ -101,6 +125,7 @@ class SolverService:
                     "ok": False,
                     "game_found": True,
                     "game_title": win["title"],
+                    "game_edition": self.assets.edition,
                     "board_detected": False,
                     "pinned": self.pinned,
                     "auto_watch": self.auto_watch,
@@ -134,6 +159,7 @@ class SolverService:
                 "ok": True,
                 "game_found": True,
                 "game_title": win["title"],
+                "game_edition": self.assets.edition,
                 "pinned": self.pinned,
                 "auto_watch": self.auto_watch,
                 "raw_word_count": self.assets.raw_word_count,
@@ -160,6 +186,7 @@ class SolverService:
             self.last_sort_by = eff_sort
             self.last_avoid_plagued = bool(avoid_plagued)
             win = find_game_window()
+            self._sync_assets_for_window(win)
             solved = solve_board(
                 self.assets,
                 tiles,
@@ -173,6 +200,7 @@ class SolverService:
                 "ok": True,
                 "game_found": win is not None,
                 "game_title": win["title"] if win else "",
+                "game_edition": self.assets.edition,
                 "board_detected": True,
                 "manual_mode": True,
                 "pinned": self.pinned,
@@ -240,6 +268,17 @@ class SolverService:
         if win is None or win["is_minimized"] or not is_window_foreground(win["hwnd"]):
             return False
 
+        exe_path = str(win.get("exe_path") or "").strip()
+        if exe_path:
+            try:
+                cand = (Path(exe_path).resolve().parent / "main.pak").resolve()
+                if cand.is_file() and cand != self.assets.pak_path.resolve():
+                    with self.lock:
+                        self._sync_assets_for_window(win)
+            except Exception:
+                pass
+
+        assets = self.assets
         epoch = self._action_epoch
         try:
             canvas, viewport = capture_game_canvas(
@@ -248,7 +287,7 @@ class SolverService:
         except Exception:
             return False
 
-        analysis = analyze_grid_from_canvas(self.assets, canvas)
+        analysis = analyze_grid_from_canvas(assets, canvas)
         if (
             not analysis["board_detected"]
             or analysis["usable_count"] < 8
@@ -268,7 +307,7 @@ class SolverService:
             canvas2, viewport2 = capture_game_canvas(
                 win["hwnd"], bring_to_front=False, reset_selection=False
             )
-            analysis2 = analyze_grid_from_canvas(self.assets, canvas2)
+            analysis2 = analyze_grid_from_canvas(assets, canvas2)
             if (
                 analysis2["board_detected"]
                 and analysis2["usable_count"] >= 8
@@ -282,6 +321,7 @@ class SolverService:
         with self.lock:
             if not self.auto_watch or self._action_epoch != epoch or sig == self.last_board_sig:
                 return False
+            self._sync_assets_for_window(win)
             solved = solve_board(
                 self.assets,
                 analysis["tiles"],
@@ -297,6 +337,7 @@ class SolverService:
                 "ok": True,
                 "game_found": True,
                 "game_title": win["title"],
+                "game_edition": self.assets.edition,
                 "pinned": self.pinned,
                 "auto_watch": self.auto_watch,
                 "raw_word_count": self.assets.raw_word_count,
@@ -320,6 +361,7 @@ class SolverService:
     def get_state_snapshot(self, since_version: int) -> dict[str, Any]:
         win = find_game_window()
         with self.lock:
+            self._sync_assets_for_window(win)
             self.last_client_ping = time.monotonic()
             self.client_connected_once = True
             if self.state_version > since_version and self.last_payload:
@@ -328,6 +370,8 @@ class SolverService:
                 snap["pinned"] = self.pinned
                 snap["auto_watch"] = self.auto_watch
                 snap["game_found"] = win is not None
+                snap["game_edition"] = self.assets.edition
+                snap["raw_word_count"] = self.assets.raw_word_count
                 if win:
                     snap["game_title"] = win["title"]
                 return snap
@@ -338,6 +382,7 @@ class SolverService:
                 "auto_watch": self.auto_watch,
                 "game_found": win is not None,
                 "game_title": win["title"] if win else "",
+                "game_edition": self.assets.edition,
                 "raw_word_count": self.assets.raw_word_count,
             }
 

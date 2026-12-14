@@ -233,7 +233,7 @@ def is_vk_pressed(vk_code: int) -> bool:
     return bool(user32.GetAsyncKeyState(vk_code) & 0x8000)
 
 
-def _get_process_basename(hwnd: int) -> str:
+def _get_process_image_path(hwnd: int) -> str:
     pid = wintypes.DWORD(0)
     user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
     if not pid.value:
@@ -245,11 +245,15 @@ def _get_process_basename(hwnd: int) -> str:
         buf = ctypes.create_unicode_buffer(512)
         size = wintypes.DWORD(len(buf))
         if kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
-            path = buf.value
-            return path.rsplit("\\", 1)[-1].lower()
+            return buf.value
     finally:
         kernel32.CloseHandle(handle)
     return ""
+
+
+def _get_process_basename(hwnd: int) -> str:
+    path = _get_process_image_path(hwnd)
+    return path.rsplit("\\", 1)[-1].lower() if path else ""
 
 
 def _get_window_title(hwnd: int) -> str:
@@ -269,11 +273,17 @@ def find_game_window() -> dict[str, Any] | None:
             return True
         title = _get_window_title(hwnd)
         title_l = title.lower()
-        proc_name = ""
-        is_match = "bookworm adventures" in title_l and "auto-solver" not in title_l
-        if not is_match:
-            proc_name = _get_process_basename(hwnd)
-            is_match = proc_name in ("bookwormadventures.exe", "popcapgame1.exe")
+        exe_path = _get_process_image_path(hwnd)
+        proc_name = exe_path.rsplit("\\", 1)[-1].lower() if exe_path else ""
+        is_match = ("bookworm adventures" in title_l and "auto-solver" not in title_l) or (
+            proc_name
+            in (
+                "bookwormadventures.exe",
+                "bookwormadventuresvol2.exe",
+                "bookwormadventures2.exe",
+                "popcapgame1.exe",
+            )
+        )
         if not is_match:
             return True
 
@@ -283,13 +293,28 @@ def find_game_window() -> dict[str, Any] | None:
         cw = rect.right - rect.left
         ch = rect.bottom - rect.top
         if iconic or (cw >= 400 and ch >= 300):
+            edition = (
+                "vol2"
+                if (
+                    "vol. 2" in title_l
+                    or "volume 2" in title_l
+                    or "vol2" in proc_name
+                    or "adventures2" in proc_name
+                )
+                else "vol1"
+            )
+            fallback_title = (
+                "Bookworm Adventures Vol. 2" if edition == "vol2" else "Bookworm Adventures Deluxe"
+            )
             found.append(
                 {
                     "hwnd": int(hwnd),
-                    "title": title or proc_name or "Bookworm Adventures Deluxe",
+                    "title": title or proc_name or fallback_title,
                     "is_minimized": iconic,
                     "client_w": int(cw),
                     "client_h": int(ch),
+                    "exe_path": exe_path,
+                    "edition": edition,
                 }
             )
             return False
@@ -541,6 +566,17 @@ def classify_tile_kind(
     med = np.median(pixels, axis=0).astype(np.float32)
     mr, mg, mb = float(med[0]), float(med[1]), float(med[2])
 
+    top_b = np.median(cell_rgb[2:7, 8:42].reshape(-1, 3), axis=0).astype(np.float32)
+    br, bg, bb = float(top_b[0]), float(top_b[1]), float(top_b[2])
+
+    # Vol. 2 special non-gem tiles distinguished by interior + top-border RGB.
+    if mr >= 185.0 and mg >= 75.0 and mb <= 35.0 and bb <= 35.0:
+        return "fire"
+    if mr >= 195.0 and mg >= 180.0 and br >= 210.0 and bg >= 205.0 and bb <= 112.0 and (bg - bb) >= 115.0:
+        return "warped"
+    if 195.0 <= mr <= 246.0 and 120.0 <= mg <= 192.0 and 65.0 <= mb <= 118.0 and br >= 215.0 and bb >= 110.0 and (br - bg) >= 40.0:
+        return "cursed"
+
     # Fast path for standard cream tile_basic (allows slight in-game vignette darkening).
     if 195.0 <= mr <= 248.0 and 182.0 <= mg <= 235.0 and 120.0 <= mb <= 175.0 and (mr - mb) >= 45.0:
         return "normal"
@@ -590,6 +626,9 @@ def recognize_tile_50x50(assets: GameAssets, cell_rgb: np.ndarray) -> tuple[str,
     ink_ratio = float((gray[8:38, 6:44] < 75.0).mean())
     if best_glyph is None or ink_ratio < 0.03 or float(center_gray.std()) < 14.0 or best_sc < 0.42:
         return "", "empty", round(max(0.0, best_sc), 3)
+
+    if best_glyph.letter == "?":
+        return "?", "rainbow", round(best_sc, 3)
 
     kind = classify_tile_kind(assets, cell_rgb, best_glyph.t_alpha, best_loc)
     return best_glyph.letter, kind, round(best_sc, 3)
