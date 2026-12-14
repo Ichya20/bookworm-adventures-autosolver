@@ -1,0 +1,485 @@
+from __future__ import annotations
+
+import argparse
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+from pathlib import Path
+import subprocess
+import sys
+import threading
+import time
+from typing import Any
+from urllib.parse import parse_qs, urlparse
+import webbrowser
+
+# Ensure sibling imports work whether run directly or imported as a module.
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+from pak_assets import GameAssets
+from solver import solve_board
+from vision_win32 import (
+    VK_F8,
+    VK_F9,
+    analyze_grid_from_canvas,
+    capture_game_canvas,
+    click_word_in_game,
+    dock_and_pin_solver_window,
+    find_game_window,
+    find_solver_window,
+    is_vk_pressed,
+)
+
+
+class SolverService:
+    def __init__(self, assets: GameAssets) -> None:
+        self.assets = assets
+        self.lock = threading.Lock()
+        self.last_viewport: dict[str, int] | None = None
+        self.last_grid_box: list[int] | None = None
+        self.last_payload: dict[str, Any] = {}
+        self.state_version: int = 0
+        self.last_sort_by: str = "longest"
+        self.last_avoid_plagued: bool = False
+        self.pinned: bool = True
+        self.last_client_ping: float = time.monotonic()
+        self.client_connected_once: bool = False
+        self.server_url: str = ""
+
+    def capture_and_solve(
+        self,
+        reset_selection: bool = False,
+        sort_by: str | None = None,
+        avoid_plagued: bool | None = None,
+        query: str = "",
+        bring_to_front: bool = False,
+    ) -> dict[str, Any]:
+        with self.lock:
+            eff_sort = sort_by if sort_by in ("longest", "damage") else self.last_sort_by
+            eff_avoid = self.last_avoid_plagued if avoid_plagued is None else bool(avoid_plagued)
+            self.last_sort_by = eff_sort
+            self.last_avoid_plagued = eff_avoid
+
+            win = find_game_window()
+            if win is None:
+                payload = {
+                    "ok": False,
+                    "game_found": False,
+                    "game_title": "",
+                    "board_detected": False,
+                    "pinned": self.pinned,
+                    "raw_word_count": self.assets.raw_word_count,
+                    "error": "Bookworm Adventures Deluxe window not found. Open the game first, or use manual input under More Options.",
+                    "state_version": self.state_version + 1,
+                }
+                self.state_version += 1
+                self.last_payload = payload
+                return payload
+
+            try:
+                canvas, viewport = capture_game_canvas(
+                    win["hwnd"],
+                    bring_to_front=bring_to_front,
+                    reset_selection=reset_selection,
+                )
+            except Exception as exc:
+                payload = {
+                    "ok": False,
+                    "game_found": True,
+                    "game_title": win["title"],
+                    "board_detected": False,
+                    "pinned": self.pinned,
+                    "raw_word_count": self.assets.raw_word_count,
+                    "error": f"Failed to capture game screen: {exc}",
+                    "state_version": self.state_version + 1,
+                }
+                self.state_version += 1
+                self.last_payload = payload
+                return payload
+
+            self.last_viewport = viewport
+            analysis = analyze_grid_from_canvas(self.assets, canvas)
+            self.last_grid_box = analysis.get("grid_box")
+            solved = (
+                solve_board(
+                    self.assets,
+                    analysis["tiles"],
+                    sort_by=eff_sort,
+                    avoid_plagued=eff_avoid,
+                    query=query,
+                    limit=100,
+                )
+                if analysis["board_detected"]
+                else {"total_found": 0, "words": []}
+            )
+
+            self.state_version += 1
+            payload = {
+                "ok": True,
+                "game_found": True,
+                "game_title": win["title"],
+                "pinned": self.pinned,
+                "raw_word_count": self.assets.raw_word_count,
+                "state_version": self.state_version,
+                **analysis,
+                **solved,
+            }
+            if not analysis["board_detected"]:
+                payload["warning"] = (
+                    "Game detected, but the 4x4 letter grid is not visible. Enter a battle (not Main Menu, Map, or Pause) and click Capture."
+                )
+            self.last_payload = payload
+            return payload
+
+    def solve_manual(
+        self,
+        tiles: list[dict[str, Any]],
+        sort_by: str = "longest",
+        avoid_plagued: bool = False,
+        query: str = "",
+    ) -> dict[str, Any]:
+        with self.lock:
+            eff_sort = sort_by if sort_by in ("longest", "damage") else "longest"
+            self.last_sort_by = eff_sort
+            self.last_avoid_plagued = bool(avoid_plagued)
+            win = find_game_window()
+            solved = solve_board(
+                self.assets,
+                tiles,
+                sort_by=eff_sort,
+                avoid_plagued=bool(avoid_plagued),
+                query=query,
+                limit=100,
+            )
+            self.state_version += 1
+            payload = {
+                "ok": True,
+                "game_found": win is not None,
+                "game_title": win["title"] if win else "",
+                "board_detected": True,
+                "manual_mode": True,
+                "pinned": self.pinned,
+                "raw_word_count": self.assets.raw_word_count,
+                "tiles": tiles,
+                "state_version": self.state_version,
+                **solved,
+            }
+            self.last_payload = payload
+            return payload
+
+    def act_in_game(self, tile_indices: list[int], auto_attack: bool = False) -> dict[str, Any]:
+        with self.lock:
+            if not tile_indices:
+                return {"ok": False, "error": "Tile index list is empty."}
+            if self.last_viewport is None:
+                win = find_game_window()
+                if win is None:
+                    return {"ok": False, "error": "Game window not found."}
+                _, viewport = capture_game_canvas(win["hwnd"], bring_to_front=True)
+                self.last_viewport = viewport
+            try:
+                click_word_in_game(
+                    self.last_viewport,
+                    tile_indices,
+                    auto_attack=auto_attack,
+                    grid_box=self.last_grid_box,
+                    restore_topmost=self.pinned,
+                )
+                return {
+                    "ok": True,
+                    "message": (
+                        "Word spelled and Attack clicked."
+                        if auto_attack
+                        else "Word tiles clicked in game window."
+                    ),
+                }
+            except Exception as exc:
+                return {"ok": False, "error": f"Failed to click in game window: {exc}"}
+
+    def set_pinned(self, pinned: bool, reposition: bool = False) -> dict[str, Any]:
+        with self.lock:
+            self.pinned = bool(pinned)
+            found = dock_and_pin_solver_window(
+                pinned=self.pinned, reposition=bool(reposition), activate=False
+            )
+            return {"ok": True, "window_found": found, "pinned": self.pinned}
+
+    def show_window(self) -> dict[str, Any]:
+        with self.lock:
+            self.last_client_ping = time.monotonic()
+            if find_solver_window() is not None:
+                dock_and_pin_solver_window(pinned=self.pinned, reposition=True, activate=True)
+                return {"ok": True, "reopened": False}
+            if self.server_url:
+                open_app_window(self.server_url, self)
+                return {"ok": True, "reopened": True}
+            return {"ok": True, "reopened": False}
+
+    def get_state_snapshot(self, since_version: int) -> dict[str, Any]:
+        win = find_game_window()
+        with self.lock:
+            self.last_client_ping = time.monotonic()
+            self.client_connected_once = True
+            if self.state_version > since_version and self.last_payload:
+                snap = dict(self.last_payload)
+                snap["changed"] = True
+                snap["pinned"] = self.pinned
+                snap["game_found"] = win is not None
+                if win:
+                    snap["game_title"] = win["title"]
+                return snap
+            return {
+                "changed": False,
+                "state_version": self.state_version,
+                "pinned": self.pinned,
+                "game_found": win is not None,
+                "game_title": win["title"] if win else "",
+                "raw_word_count": self.assets.raw_word_count,
+            }
+
+
+def make_handler(service: SolverService, ui_html: bytes):
+    class RequestHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+        def _send_json(self, data: dict[str, Any], status: int = HTTPStatus.OK) -> None:
+            raw = json.dumps(data, ensure_ascii=False).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _read_json(self) -> dict[str, Any]:
+            length = int(self.headers.get("Content-Length", "0"))
+            if length <= 0:
+                return {}
+            body = self.rfile.read(length)
+            return json.loads(body.decode("utf-8"))
+
+        def do_GET(self) -> None:
+            parsed = urlparse(self.path)
+            if parsed.path in ("/", "/index.html"):
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(ui_html)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(ui_html)
+                return
+
+            if parsed.path == "/api/state":
+                qs = parse_qs(parsed.query)
+                since = int(qs.get("since", ["0"])[0])
+                self._send_json(service.get_state_snapshot(since))
+                return
+
+            self._send_json({"ok": False, "error": "Endpoint not found."}, HTTPStatus.NOT_FOUND)
+
+        def do_POST(self) -> None:
+            parsed = urlparse(self.path)
+            try:
+                body = self._read_json()
+            except Exception as exc:
+                self._send_json({"ok": False, "error": f"Invalid JSON: {exc}"}, HTTPStatus.BAD_REQUEST)
+                return
+
+            if parsed.path == "/api/capture":
+                res = service.capture_and_solve(
+                    reset_selection=bool(body.get("reset_selection", False)),
+                    sort_by=body.get("sort_by"),
+                    avoid_plagued=body.get("avoid_plagued"),
+                    query=str(body.get("query", "")),
+                )
+                self._send_json(res)
+                return
+
+            if parsed.path == "/api/solve":
+                tiles = body.get("tiles", [])
+                res = service.solve_manual(
+                    tiles=tiles,
+                    sort_by=str(body.get("sort_by", "longest")),
+                    avoid_plagued=bool(body.get("avoid_plagued", False)),
+                    query=str(body.get("query", "")),
+                )
+                self._send_json(res)
+                return
+
+            if parsed.path == "/api/act":
+                indices = body.get("tile_indices", [])
+                auto_attack = bool(body.get("auto_attack", False))
+                res = service.act_in_game(indices, auto_attack=auto_attack)
+                self._send_json(res)
+                return
+
+            if parsed.path == "/api/pin":
+                res = service.set_pinned(
+                    pinned=bool(body.get("pinned", True)),
+                    reposition=bool(body.get("reposition", False)),
+                )
+                self._send_json(res)
+                return
+
+            if parsed.path == "/api/show":
+                res = service.show_window()
+                self._send_json(res)
+                return
+
+            self._send_json({"ok": False, "error": "Endpoint not found."}, HTTPStatus.NOT_FOUND)
+
+    return RequestHandler
+
+
+def start_hotkey_thread(service: SolverService, stop_event: threading.Event) -> threading.Thread:
+    def _worker() -> None:
+        prev_f8 = False
+        prev_f9 = False
+        while not stop_event.is_set():
+            f8 = is_vk_pressed(VK_F8)
+            f9 = is_vk_pressed(VK_F9)
+            if f8 and not prev_f8:
+                service.capture_and_solve(reset_selection=False)
+            elif f9 and not prev_f9:
+                res = service.capture_and_solve(reset_selection=True, bring_to_front=True)
+                words = res.get("words") or []
+                if res.get("board_detected") and words:
+                    service.act_in_game(words[0]["tile_indices"], auto_attack=True)
+            prev_f8 = f8
+            prev_f9 = f9
+            time.sleep(0.06)
+
+    t = threading.Thread(target=_worker, daemon=True, name="hotkey-listener")
+    t.start()
+    return t
+
+
+def _schedule_window_dock(service: SolverService) -> None:
+    def _dock_worker() -> None:
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            if dock_and_pin_solver_window(pinned=service.pinned, reposition=True, activate=True):
+                return
+            time.sleep(0.15)
+
+    threading.Thread(target=_dock_worker, daemon=True, name="window-docker").start()
+
+
+def open_app_window(url: str, service: SolverService | None = None) -> None:
+    browser_paths = [
+        Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
+        Path(r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"),
+        Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
+    ]
+    launched = False
+    for exe in browser_paths:
+        if exe.is_file():
+            try:
+                subprocess.Popen(
+                    [str(exe), f"--app={url}", "--window-size=430,600"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                launched = True
+                break
+            except Exception:
+                continue
+    if not launched:
+        webbrowser.open(url)
+    if service is not None:
+        _schedule_window_dock(service)
+
+
+def start_lifecycle_watchdog(
+    service: SolverService,
+    server: ThreadingHTTPServer,
+    stop_event: threading.Event,
+) -> threading.Thread:
+    start_ts = time.monotonic()
+
+    def _watch() -> None:
+        while not stop_event.is_set():
+            time.sleep(1.2)
+            now = time.monotonic()
+            # Wait until first UI client connects or 15s grace elapses.
+            if not service.client_connected_once and (now - start_ts) < 15.0:
+                continue
+            if (now - service.last_client_ping) > 4.5 and find_solver_window() is None:
+                stop_event.set()
+                threading.Thread(target=server.shutdown, daemon=True).start()
+                return
+
+    t = threading.Thread(target=_watch, daemon=True, name="lifecycle-watchdog")
+    t.start()
+    return t
+
+
+def bind_server(service: SolverService, ui_html: bytes, start_port: int = 8765) -> tuple[ThreadingHTTPServer, int]:
+    handler = make_handler(service, ui_html)
+    for port in range(start_port, start_port + 15):
+        try:
+            srv = ThreadingHTTPServer(("127.0.0.1", port), handler)
+            return srv, port
+        except OSError:
+            continue
+    raise RuntimeError(f"Could not bind any port in range {start_port}..{start_port + 14}")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Lex Auto-Solver for Bookworm Adventures Deluxe")
+    parser.add_argument("--port", type=int, default=8765, help="Local HTTP port (default: 8765)")
+    parser.add_argument("--no-browser", action="store_true", help="Do not open browser window automatically")
+    parser.add_argument("--no-hotkeys", action="store_true", help="Disable global F8/F9 hotkey listener")
+    parser.add_argument(
+        "--app-lifecycle",
+        action="store_true",
+        help="Shut down server automatically after UI window closes",
+    )
+    args = parser.parse_args(argv)
+
+    assets = GameAssets()
+    ui_html = (HERE / "ui.html").read_bytes()
+    service = SolverService(assets)
+    server, port = bind_server(service, ui_html, start_port=args.port)
+    url = f"http://127.0.0.1:{port}"
+    service.server_url = url
+
+    port_file = HERE / ".running_port"
+    wrote_port_file = False
+    if args.app_lifecycle or not args.no_browser:
+        try:
+            port_file.write_text(str(port), encoding="ascii")
+            wrote_port_file = True
+        except OSError:
+            pass
+
+    stop_event = threading.Event()
+    if not args.no_hotkeys:
+        start_hotkey_thread(service, stop_event)
+    if args.app_lifecycle:
+        start_lifecycle_watchdog(service, server, stop_event)
+
+    if not args.no_browser:
+        open_app_window(url, service)
+
+    try:
+        server.serve_forever(poll_interval=0.25)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        stop_event.set()
+        server.server_close()
+        if wrote_port_file:
+            try:
+                if port_file.exists() and port_file.read_text(encoding="ascii").strip() == str(port):
+                    port_file.unlink()
+            except OSError:
+                pass
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

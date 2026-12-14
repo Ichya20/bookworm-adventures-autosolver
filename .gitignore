@@ -1,0 +1,23 @@
+# Ignore PopCap game binaries, archives, and local runtime files by default
+*
+
+# Track only Lex Auto-Solver open-source project files
+!.gitignore
+!README.md
+!requirements.txt
+!LexAutoSolver.exe
+!Start_AutoSolver.bat
+!autosolver/
+!autosolver/__init__.py
+!autosolver/app.py
+!autosolver/launcher.cs
+!autosolver/pak_assets.py
+!autosolver/self_test.py
+!autosolver/solver.py
+!autosolver/ui.html
+!autosolver/vision_win32.py
+
+# Ignore Python bytecode and runtime port marker
+autosolver/__pycache__/
+autosolver/*.pyc
+autosolver/.running_port

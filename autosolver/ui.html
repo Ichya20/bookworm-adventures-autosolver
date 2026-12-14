@@ -1,0 +1,1291 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Lex Auto-Solver</title>
+  <style>
+    :root {
+      --bg: #f5efe0;
+      --surface: #fdf9ee;
+      --surface-alt: #ece3cc;
+      --border: #8c7a5b;
+      --ink: #221a13;
+      --ink-muted: #594a39;
+      --accent: #8e221b;
+      --accent-hover: #721913;
+      --accent-ink: #fffdf8;
+      --accent-border: #8e221b;
+      --brass: #7a4e0b;
+      --brass-bg: #f3e2bc;
+      --tile-bg: #f4e4b8;
+      --tile-border: #856b38;
+      --tile-ink: #1e160d;
+      --radius-sm: 4px;
+      --radius-md: 6px;
+    }
+
+    html[data-theme="dark"] {
+      --bg: #171310;
+      --surface: #221c17;
+      --surface-alt: #2d251e;
+      --border: #8f7d67;
+      --ink: #f2e9d5;
+      --ink-muted: #c2b39b;
+      --accent: #ad2a22;
+      --accent-hover: #c4352c;
+      --accent-ink: #fffdf9;
+      --accent-border: #e0a84b;
+      --brass: #e0a84b;
+      --brass-bg: #382a14;
+      --tile-bg: #382d20;
+      --tile-border: #9e8660;
+      --tile-ink: #f7ecd2;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    [hidden] {
+      display: none !important;
+    }
+
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+      font-size: 14px;
+      line-height: 1.4;
+      overflow-x: hidden;
+    }
+
+    button, input, select, label {
+      font: inherit;
+    }
+
+    button, a[href], summary, select, input[type="checkbox"], label[for] {
+      cursor: pointer;
+    }
+
+    button:disabled, input:disabled {
+      cursor: not-allowed;
+      opacity: 0.56;
+    }
+
+    :focus-visible {
+      outline: 2px solid var(--brass);
+      outline-offset: 2px;
+    }
+
+    .shell {
+      max-width: 460px;
+      margin: 0 auto;
+      padding: 10px 12px 12px;
+    }
+
+    header.topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 10px;
+    }
+
+    .brand {
+      min-width: 0;
+    }
+
+    .brand h1 {
+      margin: 0;
+      font-family: Georgia, Cambria, "Times New Roman", serif;
+      font-size: 1.15rem;
+      line-height: 1.2;
+      color: var(--ink);
+    }
+
+    .status-line {
+      margin: 2px 0 0;
+      font-size: 0.78rem;
+      color: var(--ink-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .top-actions {
+      display: flex;
+      gap: 6px;
+      flex: 0 0 auto;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 44px;
+      padding: 6px 10px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: var(--surface);
+      color: var(--ink);
+      font-weight: 600;
+      text-align: center;
+      transition: background-color 100ms ease, border-color 100ms ease;
+    }
+
+    .btn:hover:not(:disabled) {
+      background: var(--surface-alt);
+      border-color: var(--brass);
+    }
+
+    .btn:active:not(:disabled) {
+      transform: translateY(1px);
+    }
+
+    .btn-util {
+      min-height: 44px;
+      padding: 4px 9px;
+      font-size: 0.8rem;
+    }
+
+    .btn-strong {
+      border-width: 2px;
+      border-color: var(--ink);
+    }
+
+    .btn-primary {
+      background: var(--accent);
+      border: 2px solid var(--accent-border);
+      color: var(--accent-ink);
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      background: var(--accent-hover);
+      border-color: var(--brass);
+    }
+
+    .btn-toggled[aria-pressed="true"] {
+      background: var(--brass-bg);
+      border-color: var(--brass);
+      color: var(--ink);
+    }
+
+    .dock {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 10px;
+      margin-bottom: 12px;
+    }
+
+    .cmd-row {
+      display: grid;
+      grid-template-columns: 1.15fr 0.75fr 1.15fr;
+      gap: 6px;
+    }
+
+    .cmd-row .btn {
+      min-height: 46px;
+      padding: 6px 8px;
+      font-size: 0.88rem;
+    }
+
+    .active-word-box {
+      margin-top: 8px;
+      padding: 8px 10px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: var(--bg);
+      min-height: 54px;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+    }
+
+    .active-word-box[data-state="ready"] {
+      background: var(--brass-bg);
+      border-color: var(--brass);
+    }
+
+    .active-word-box[data-state="error"] {
+      border-color: var(--accent);
+      border-width: 2px;
+    }
+
+    .active-word-title {
+      font-family: Georgia, Cambria, "Times New Roman", serif;
+      font-size: 1.25rem;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      color: var(--ink);
+      word-break: break-word;
+    }
+
+    .active-word-meta {
+      font-size: 0.82rem;
+      color: var(--ink-muted);
+      margin-top: 1px;
+    }
+
+    .active-word-box[data-state="ready"] .active-word-meta {
+      color: var(--ink);
+    }
+
+    .mode-row {
+      margin-top: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .segmented {
+      display: inline-flex;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      overflow: hidden;
+    }
+
+    .segmented button {
+      min-height: 44px;
+      padding: 4px 10px;
+      border: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font-size: 0.82rem;
+      font-weight: 600;
+    }
+
+    .segmented button + button {
+      border-left: 1px solid var(--border);
+    }
+
+    .segmented button[aria-pressed="true"] {
+      background: var(--ink);
+      color: var(--bg);
+    }
+
+    .notice-line {
+      margin-top: 8px;
+      font-size: 0.82rem;
+      color: var(--ink);
+      padding: 6px 8px;
+      border-left: 3px solid var(--brass);
+      background: var(--surface-alt);
+    }
+
+    .board-list-split {
+      display: grid;
+      grid-template-columns: 192px minmax(0, 1fr);
+      gap: 10px;
+      align-items: start;
+      margin-bottom: 10px;
+    }
+
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 8px;
+      min-width: 0;
+    }
+
+    .panel h2 {
+      margin: 0 0 6px;
+      font-family: Georgia, Cambria, "Times New Roman", serif;
+      font-size: 0.92rem;
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 4px;
+      color: var(--ink);
+    }
+
+    .panel h2 span {
+      font-family: "Segoe UI", system-ui, sans-serif;
+      font-size: 0.75rem;
+      font-weight: 400;
+      color: var(--ink-muted);
+    }
+
+    .tile-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 4px;
+    }
+
+    .tile-btn {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-width: 0;
+      min-height: 44px;
+      padding: 2px;
+      border: 1px solid var(--tile-border);
+      border-radius: var(--radius-sm);
+      background: var(--tile-bg);
+      color: var(--tile-ink);
+    }
+
+    .tile-btn:hover {
+      border-color: var(--accent);
+    }
+
+    .tile-btn[data-kind="empty"] {
+      background: var(--surface-alt);
+      border-style: dashed;
+      color: var(--ink-muted);
+    }
+
+    .tile-btn[data-kind="locked"] {
+      background: var(--surface-alt);
+      border-style: double;
+      border-width: 3px;
+      color: var(--ink);
+    }
+
+    .tile-btn[data-special="gem"] {
+      border-width: 2px;
+      border-color: var(--brass);
+    }
+
+    .tile-btn.highlighted {
+      background: var(--accent);
+      border-color: var(--accent-border);
+      color: var(--accent-ink);
+    }
+
+    .tile-letter {
+      font-family: Georgia, Cambria, "Times New Roman", serif;
+      font-size: 1.05rem;
+      font-weight: 700;
+      line-height: 1.05;
+    }
+
+    .tile-tag {
+      font-size: 0.62rem;
+      font-weight: 700;
+      line-height: 1;
+      margin-top: 1px;
+      color: var(--ink-muted);
+    }
+
+    .tile-btn.highlighted .tile-tag {
+      color: var(--accent-ink);
+    }
+
+    .tile-step {
+      position: absolute;
+      top: 1px;
+      right: 2px;
+      font-size: 0.65rem;
+      font-weight: 700;
+      line-height: 1;
+      padding: 1px 3px;
+      border-radius: 2px;
+      background: var(--brass-bg);
+      color: var(--ink);
+      display: none;
+    }
+
+    .tile-btn.highlighted .tile-step {
+      display: block;
+    }
+
+    .word-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      max-height: 224px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .word-item {
+      width: 100%;
+      min-height: 44px;
+      padding: 6px 8px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: var(--bg);
+      color: var(--ink);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      text-align: left;
+    }
+
+    .word-item:hover {
+      background: var(--surface-alt);
+      border-color: var(--brass);
+    }
+
+    .word-item[aria-current="true"] {
+      background: var(--brass-bg);
+      border-color: var(--brass);
+      border-width: 2px;
+    }
+
+    .word-text {
+      font-family: Georgia, Cambria, "Times New Roman", serif;
+      font-weight: 700;
+      font-size: 0.92rem;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .word-score {
+      font-size: 0.76rem;
+      color: var(--ink-muted);
+      white-space: nowrap;
+      flex: 0 0 auto;
+    }
+
+    .word-item[aria-current="true"] .word-score {
+      color: var(--ink);
+      font-weight: 600;
+    }
+
+    .empty-list {
+      margin: 0;
+      padding: 12px 6px;
+      font-size: 0.82rem;
+      color: var(--ink-muted);
+    }
+
+    details.extra-tools {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 0 10px;
+      margin-bottom: 10px;
+    }
+
+    details.extra-tools summary {
+      min-height: 44px;
+      display: flex;
+      align-items: center;
+      font-weight: 600;
+      font-size: 0.84rem;
+      color: var(--ink);
+      list-style: none;
+    }
+
+    details.extra-tools summary::before {
+      content: "+ ";
+      margin-right: 6px;
+      font-weight: 700;
+    }
+
+    details.extra-tools[open] summary::before {
+      content: "- ";
+    }
+
+    .extra-body {
+      padding: 4px 0 12px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .extra-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .field-label {
+      display: block;
+      font-size: 0.8rem;
+      font-weight: 600;
+      margin-bottom: 4px;
+      color: var(--ink);
+    }
+
+    .text-input {
+      flex: 1 1 auto;
+      min-width: 0;
+      min-height: 44px;
+      padding: 6px 9px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: var(--bg);
+      color: var(--ink);
+    }
+
+    .checkbox-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-height: 44px;
+      font-size: 0.84rem;
+    }
+
+    .checkbox-label input {
+      width: 18px;
+      height: 18px;
+      accent-color: var(--accent);
+    }
+
+    .preview-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .preview-row img {
+      display: block;
+      width: 96px;
+      height: 96px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: var(--surface-alt);
+      object-fit: cover;
+      flex: 0 0 auto;
+    }
+
+    .preview-caption {
+      margin: 0;
+      font-size: 0.78rem;
+      color: var(--ink-muted);
+    }
+
+    dialog.tile-modal {
+      border: 2px solid var(--border);
+      border-radius: var(--radius-md);
+      background: var(--surface);
+      color: var(--ink);
+      padding: 14px;
+      width: min(320px, calc(100vw - 24px));
+    }
+
+    dialog.tile-modal::backdrop {
+      background: rgba(15, 11, 8, 0.55);
+    }
+
+    dialog.tile-modal h2 {
+      margin: 0 0 10px;
+      font-family: Georgia, Cambria, "Times New Roman", serif;
+      font-size: 1rem;
+    }
+
+    .modal-field {
+      margin-bottom: 10px;
+    }
+
+    .modal-actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+      margin-top: 12px;
+    }
+
+    footer.foot {
+      font-size: 0.76rem;
+      color: var(--ink-muted);
+      text-align: center;
+    }
+
+    @media (max-width: 379px) {
+      .board-list-split {
+        grid-template-columns: 1fr;
+      }
+      .cmd-row {
+        grid-template-columns: 1fr 1fr;
+      }
+      #captureBtn {
+        grid-column: 1 / -1;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        transition: none !important;
+        animation: none !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <h1>Lex Auto-Solver</h1>
+        <p id="statusLine" class="status-line" role="status" aria-live="polite">Checking game window...</p>
+      </div>
+      <div class="top-actions">
+        <button id="pinToggle" type="button" class="btn btn-util btn-toggled" aria-pressed="true" title="Keep window always on top of the game">Pin: On</button>
+        <button id="themeToggle" type="button" class="btn btn-util">Dark</button>
+      </div>
+    </header>
+
+    <main>
+      <section class="dock" aria-label="Primary capture, spell, and attack actions">
+        <div class="cmd-row">
+          <button id="captureBtn" type="button" class="btn btn-strong">Capture (F8)</button>
+          <button id="spellBtn" type="button" class="btn" disabled>Spell</button>
+          <button id="attackBtn" type="button" class="btn btn-primary" disabled>Attack (F9)</button>
+        </div>
+
+        <div id="activeWordBox" class="active-word-box" data-state="empty">
+          <div id="activeWordTitle" class="active-word-title">Ready to Capture</div>
+          <div id="activeWordMeta" class="active-word-meta">Enter a battle in-game, then click Capture (F8).</div>
+        </div>
+
+        <div class="mode-row">
+          <div class="segmented" role="group" aria-label="Sort words">
+            <button id="sortLongestBtn" type="button" aria-pressed="true">Longest</button>
+            <button id="sortDamageBtn" type="button" aria-pressed="false">Strongest</button>
+          </div>
+          <button id="liveBtn" type="button" class="btn btn-util btn-toggled" aria-pressed="false">Auto: Off</button>
+        </div>
+
+        <div id="noticeLine" class="notice-line" role="alert" aria-live="assertive" hidden></div>
+      </section>
+
+      <section class="board-list-split" aria-label="Letter board and word choices">
+        <div class="panel">
+          <h2>4x4 Board <span>Click to edit</span></h2>
+          <div id="tileGrid" class="tile-grid" role="grid" aria-label="4x4 16-letter board"></div>
+        </div>
+
+        <div class="panel">
+          <h2>Word Choices <span id="countMeta">0 words</span></h2>
+          <p id="emptyListMsg" class="empty-list">Click Capture (F8) or enter letters manually under More Options.</p>
+          <ul id="wordList" class="word-list" hidden></ul>
+        </div>
+      </section>
+
+      <details class="extra-tools">
+        <summary>More Options (Reset, Manual, Preview)</summary>
+        <div class="extra-body">
+          <div class="extra-row">
+            <button id="resetCaptureBtn" type="button" class="btn btn-util">Reset Selection &amp; Capture</button>
+            <label for="avoidPlaguedInput" class="checkbox-label">
+              <input id="avoidPlaguedInput" type="checkbox">
+              <span>Avoid plagued tiles</span>
+            </label>
+          </div>
+
+          <form id="manualForm">
+            <label for="manualGridInput" class="field-label">Manual 16-letter input (Q counts as Qu)</label>
+            <div class="extra-row">
+              <input
+                id="manualGridInput"
+                type="text"
+                class="text-input"
+                maxlength="16"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="Example: AGSNNEOPIFFIPOUI"
+              >
+              <button type="submit" class="btn btn-util">Solve</button>
+            </div>
+          </form>
+
+          <div class="preview-row">
+            <img
+              id="boardPreview"
+              width="120"
+              height="120"
+              alt="Captured 4x4 board area from game window"
+              src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
+            >
+            <p id="previewCaption" class="preview-caption">4x4 grid preview will appear here after Capture.</p>
+          </div>
+        </div>
+      </details>
+    </main>
+
+    <footer class="foot">In-game hotkeys: F8 Capture, F9 Attack #1 word.</footer>
+  </div>
+
+  <dialog id="tileDialog" class="tile-modal" aria-labelledby="tileDialogTitle">
+    <h2 id="tileDialogTitle">Edit Tile</h2>
+    <form id="tileEditForm">
+      <div class="modal-field">
+        <label for="tileLetterInput" class="field-label">Letter (A-Z, leave blank for empty)</label>
+        <input id="tileLetterInput" type="text" maxlength="2" class="text-input" autocomplete="off">
+      </div>
+      <div class="modal-field">
+        <label for="tileKindSelect" class="field-label">Tile Type</label>
+        <select id="tileKindSelect" class="text-input">
+          <option value="normal">Normal</option>
+          <option value="diamond">Diamond (+100%)</option>
+          <option value="crystal">Crystal (+50%)</option>
+          <option value="ruby">Ruby (+35%)</option>
+          <option value="garnet">Garnet (+30%)</option>
+          <option value="sapphire">Sapphire (+25%)</option>
+          <option value="emerald">Emerald (+20%)</option>
+          <option value="amethyst">Amethyst (+15%)</option>
+          <option value="topaz">Topaz (+15%)</option>
+          <option value="plagued">Plagued</option>
+          <option value="smashed">Smashed</option>
+          <option value="locked">Locked</option>
+          <option value="empty">Empty</option>
+        </select>
+      </div>
+      <div class="modal-actions">
+        <button id="tileCancelBtn" type="button" class="btn btn-util">Cancel</button>
+        <button type="submit" class="btn btn-util btn-primary">Save &amp; Solve</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script>
+    (function () {
+      const GEM_KINDS = new Set([
+        "diamond", "crystal", "ruby", "garnet", "sapphire", "emerald", "amethyst", "topaz"
+      ]);
+      const SHORT_TAGS = {
+        normal: "",
+        empty: "",
+        locked: "LCK",
+        smashed: "SMS",
+        plagued: "PLG",
+        charred: "CHR",
+        diamond: "DIA",
+        crystal: "CRY",
+        ruby: "RBY",
+        garnet: "GRN",
+        sapphire: "SAP",
+        emerald: "EMR",
+        amethyst: "AME",
+        topaz: "TPZ"
+      };
+
+      const state = {
+        tiles: Array.from({ length: 16 }, (_, i) => ({
+          index: i,
+          row: Math.floor(i / 4),
+          col: i % 4,
+          letter: "",
+          kind: "empty",
+          confidence: 0
+        })),
+        words: [],
+        totalFound: 0,
+        selectedWordIdx: 0,
+        sortBy: "longest",
+        avoidPlagued: false,
+        pinned: true,
+        liveWatch: false,
+        liveTimer: null,
+        lastBoardSig: "",
+        stateVersion: 0,
+        busy: false,
+        gameFound: false,
+        editingTileIdx: null
+      };
+
+      const el = {
+        statusLine: document.getElementById("statusLine"),
+        pinToggle: document.getElementById("pinToggle"),
+        themeToggle: document.getElementById("themeToggle"),
+        captureBtn: document.getElementById("captureBtn"),
+        spellBtn: document.getElementById("spellBtn"),
+        attackBtn: document.getElementById("attackBtn"),
+        activeWordBox: document.getElementById("activeWordBox"),
+        activeWordTitle: document.getElementById("activeWordTitle"),
+        activeWordMeta: document.getElementById("activeWordMeta"),
+        sortLongestBtn: document.getElementById("sortLongestBtn"),
+        sortDamageBtn: document.getElementById("sortDamageBtn"),
+        liveBtn: document.getElementById("liveBtn"),
+        noticeLine: document.getElementById("noticeLine"),
+        tileGrid: document.getElementById("tileGrid"),
+        countMeta: document.getElementById("countMeta"),
+        emptyListMsg: document.getElementById("emptyListMsg"),
+        wordList: document.getElementById("wordList"),
+        resetCaptureBtn: document.getElementById("resetCaptureBtn"),
+        avoidPlaguedInput: document.getElementById("avoidPlaguedInput"),
+        manualForm: document.getElementById("manualForm"),
+        manualGridInput: document.getElementById("manualGridInput"),
+        boardPreview: document.getElementById("boardPreview"),
+        previewCaption: document.getElementById("previewCaption"),
+        tileDialog: document.getElementById("tileDialog"),
+        tileDialogTitle: document.getElementById("tileDialogTitle"),
+        tileEditForm: document.getElementById("tileEditForm"),
+        tileLetterInput: document.getElementById("tileLetterInput"),
+        tileKindSelect: document.getElementById("tileKindSelect"),
+        tileCancelBtn: document.getElementById("tileCancelBtn")
+      };
+
+      function applyTheme(theme) {
+        document.documentElement.setAttribute("data-theme", theme);
+        el.themeToggle.textContent = theme === "dark" ? "Light" : "Dark";
+        try {
+          localStorage.setItem("lex_solver_theme", theme);
+        } catch (_) {}
+      }
+
+      const savedTheme = (() => {
+        try {
+          return localStorage.getItem("lex_solver_theme") || "light";
+        } catch (_) {
+          return "light";
+        }
+      })();
+      applyTheme(savedTheme === "dark" ? "dark" : "light");
+
+      el.themeToggle.addEventListener("click", () => {
+        const cur = document.documentElement.getAttribute("data-theme");
+        applyTheme(cur === "dark" ? "light" : "dark");
+      });
+
+      function setNotice(msg) {
+        if (!msg) {
+          el.noticeLine.hidden = true;
+          el.noticeLine.textContent = "";
+          return;
+        }
+        el.noticeLine.textContent = msg;
+        el.noticeLine.hidden = false;
+      }
+
+      function syncPinButton(pinned) {
+        state.pinned = Boolean(pinned);
+        el.pinToggle.setAttribute("aria-pressed", String(state.pinned));
+        el.pinToggle.textContent = state.pinned ? "Pin: On" : "Pin: Off";
+      }
+
+      function updateGameStatus(found, title) {
+        state.gameFound = Boolean(found);
+        el.statusLine.textContent = found
+          ? "Game ready: " + (title || "Bookworm Adventures")
+          : "Game not open (manual mode ready)";
+        syncActionButtons();
+      }
+
+      function activeWord() {
+        if (!state.words.length) return null;
+        const idx = Math.min(state.selectedWordIdx, state.words.length - 1);
+        return state.words[idx] || null;
+      }
+
+      function syncActionButtons() {
+        const cur = activeWord();
+        const canAct = Boolean(cur && state.gameFound && !state.busy);
+        el.spellBtn.disabled = !canAct;
+        el.attackBtn.disabled = !canAct;
+      }
+
+      function displayLetter(tile) {
+        if (tile.kind === "locked") return "X";
+        if (!tile.letter || tile.kind === "empty") return "-";
+        return tile.letter === "Q" ? "Qu" : tile.letter;
+      }
+
+      function renderGrid() {
+        const cur = activeWord();
+        const stepMap = new Map();
+        if (cur && Array.isArray(cur.tile_indices)) {
+          cur.tile_indices.forEach((tileIdx, pos) => stepMap.set(tileIdx, pos + 1));
+        }
+
+        el.tileGrid.innerHTML = "";
+        state.tiles.forEach((tile, idx) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "tile-btn";
+          btn.dataset.kind = tile.kind || "normal";
+          if (GEM_KINDS.has(tile.kind)) {
+            btn.dataset.special = "gem";
+          }
+          btn.setAttribute("role", "gridcell");
+
+          const step = stepMap.get(idx);
+          if (step !== undefined) {
+            btn.classList.add("highlighted");
+          }
+
+          const lbl = displayLetter(tile);
+          const shortTag = SHORT_TAGS[tile.kind] || "";
+          btn.setAttribute(
+            "aria-label",
+            "Row " + (tile.row + 1) + " Column " + (tile.col + 1) + ": " + lbl + ", " + (tile.kind || "normal")
+          );
+
+          const stepEl = document.createElement("span");
+          stepEl.className = "tile-step";
+          stepEl.textContent = step !== undefined ? String(step) : "";
+
+          const letterEl = document.createElement("span");
+          letterEl.className = "tile-letter";
+          letterEl.textContent = lbl;
+
+          btn.appendChild(stepEl);
+          btn.appendChild(letterEl);
+          if (shortTag) {
+            const tagEl = document.createElement("span");
+            tagEl.className = "tile-tag";
+            tagEl.textContent = shortTag;
+            btn.appendChild(tagEl);
+          }
+
+          btn.addEventListener("click", () => openTileEditor(idx));
+          el.tileGrid.appendChild(btn);
+        });
+      }
+
+      function renderActiveWordBox(customState, title, meta) {
+        if (customState) {
+          el.activeWordBox.dataset.state = customState;
+          el.activeWordTitle.textContent = title;
+          el.activeWordMeta.textContent = meta;
+          syncActionButtons();
+          return;
+        }
+        const cur = activeWord();
+        if (!cur) {
+          el.activeWordBox.dataset.state = "empty";
+          el.activeWordTitle.textContent = "Ready to Capture";
+          el.activeWordMeta.textContent = "Enter a battle in-game, then click Capture (F8).";
+          syncActionButtons();
+          return;
+        }
+        el.activeWordBox.dataset.state = "ready";
+        el.activeWordTitle.textContent = cur.word;
+        const gems = cur.gems_used && cur.gems_used.length ? " | " + cur.gems_used.join(", ") : "";
+        el.activeWordMeta.textContent =
+          "#" + (state.selectedWordIdx + 1) + " | " + cur.char_len + " letters (" + cur.tile_len + " tiles) | " + cur.est_hearts.toFixed(2) + " hearts" + gems;
+        syncActionButtons();
+      }
+
+      function selectWord(idx) {
+        state.selectedWordIdx = idx;
+        renderActiveWordBox();
+        renderGrid();
+        Array.from(el.wordList.querySelectorAll(".word-item")).forEach((btn, i) => {
+          btn.setAttribute("aria-current", i === idx ? "true" : "false");
+        });
+      }
+
+      function renderWordList() {
+        const words = state.words || [];
+        el.countMeta.textContent = state.totalFound
+          ? state.totalFound.toLocaleString("en-US") + " words"
+          : "0 words";
+
+        if (!words.length) {
+          el.wordList.hidden = true;
+          el.emptyListMsg.hidden = false;
+          renderGrid();
+          syncActionButtons();
+          return;
+        }
+
+        el.emptyListMsg.hidden = true;
+        el.wordList.hidden = false;
+        el.wordList.innerHTML = "";
+        state.selectedWordIdx = 0;
+
+        words.slice(0, 40).forEach((item, idx) => {
+          const li = document.createElement("li");
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "word-item";
+          btn.setAttribute("aria-current", idx === 0 ? "true" : "false");
+
+          const nameSpan = document.createElement("span");
+          nameSpan.className = "word-text";
+          nameSpan.textContent = (idx + 1) + ". " + item.word;
+
+          const scoreSpan = document.createElement("span");
+          scoreSpan.className = "word-score";
+          scoreSpan.textContent = item.char_len + "L | " + item.est_hearts.toFixed(2);
+
+          btn.appendChild(nameSpan);
+          btn.appendChild(scoreSpan);
+          btn.addEventListener("click", () => selectWord(idx));
+          li.appendChild(btn);
+          el.wordList.appendChild(li);
+        });
+
+        renderActiveWordBox();
+        renderGrid();
+      }
+
+      function applyPayload(data, isSilentPoll) {
+        if (typeof data.state_version === "number") {
+          state.stateVersion = data.state_version;
+        }
+        if (typeof data.pinned === "boolean") {
+          syncPinButton(data.pinned);
+        }
+        updateGameStatus(data.game_found, data.game_title);
+
+        if (data.grid_png_b64) {
+          el.boardPreview.src = "data:image/png;base64," + data.grid_png_b64;
+          el.previewCaption.textContent = data.board_detected
+            ? "Detected " + data.usable_count + " tiles (" + Math.round((data.mean_confidence || 0) * 100) + "% confidence)."
+            : "Grid area captured, but battle tiles were not detected.";
+        }
+
+        if (Array.isArray(data.tiles) && data.tiles.length === 16) {
+          const sig = data.tiles.map((t) => (t.letter || "_") + ":" + (t.kind || "")).join(",");
+          if (isSilentPoll && sig === state.lastBoardSig && state.words.length > 0) {
+            return;
+          }
+          state.lastBoardSig = sig;
+          state.tiles = data.tiles;
+          el.manualGridInput.value = data.tiles.map((t) => t.letter || "").join("");
+        }
+
+        if (data.game_found === false && !data.manual_mode) {
+          state.words = [];
+          state.totalFound = 0;
+          renderWordList();
+          renderActiveWordBox(
+            "error",
+            "Game not open",
+            "Launch Bookworm Adventures Deluxe into a battle, or enter letters under More Options."
+          );
+          return;
+        }
+
+        if (data.board_detected === false && !data.manual_mode) {
+          state.words = [];
+          state.totalFound = 0;
+          renderWordList();
+          renderActiveWordBox(
+            "error",
+            "4x4 grid not visible",
+            "Make sure the game is inside a battle (not Main Menu, Map, or Pause), then click Capture."
+          );
+          return;
+        }
+
+        if (data.error && !isSilentPoll) {
+          setNotice(data.error);
+        } else if (!isSilentPoll) {
+          setNotice("");
+        }
+
+        if (Array.isArray(data.words)) {
+          state.words = data.words;
+          state.totalFound = Number(data.total_found || data.words.length);
+          renderWordList();
+          if (!state.words.length) {
+            renderActiveWordBox(
+              "empty",
+              "No matching words",
+              "Check the letters on the 4x4 board or uncheck Avoid plagued tiles."
+            );
+          }
+        } else {
+          renderGrid();
+        }
+      }
+
+      async function requestCapture(resetSelection, isSilentPoll) {
+        if (state.busy) return;
+        state.busy = true;
+        if (!isSilentPoll) {
+          el.captureBtn.disabled = true;
+          el.captureBtn.textContent = "Capturing...";
+          renderActiveWordBox("loading", "Capturing board...", "Reading 16 tiles from the game window.");
+        }
+        syncActionButtons();
+        try {
+          const resp = await fetch("/api/capture", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              reset_selection: Boolean(resetSelection),
+              sort_by: state.sortBy,
+              avoid_plagued: state.avoidPlagued
+            })
+          });
+          const data = await resp.json();
+          applyPayload(data, isSilentPoll);
+        } catch (err) {
+          if (!isSilentPoll) {
+            renderActiveWordBox("error", "Local server error", "Solver server did not respond: " + err.message);
+          }
+        } finally {
+          state.busy = false;
+          el.captureBtn.disabled = false;
+          el.captureBtn.textContent = "Capture (F8)";
+          syncActionButtons();
+        }
+      }
+
+      async function requestSolveCurrent() {
+        try {
+          const resp = await fetch("/api/solve", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              tiles: state.tiles,
+              sort_by: state.sortBy,
+              avoid_plagued: state.avoidPlagued
+            })
+          });
+          const data = await resp.json();
+          data.manual_mode = true;
+          applyPayload(data, false);
+        } catch (err) {
+          setNotice("Failed to solve words: " + err.message);
+        }
+      }
+
+      async function actInGame(autoAttack) {
+        const cur = activeWord();
+        if (!cur || !cur.tile_indices || !cur.tile_indices.length) return;
+        setNotice((autoAttack ? "Attacking with " : "Spelling ") + cur.word + "...");
+        try {
+          const resp = await fetch("/api/act", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              tile_indices: cur.tile_indices,
+              auto_attack: Boolean(autoAttack)
+            })
+          });
+          const data = await resp.json();
+          setNotice(data.ok ? (data.message || "Done: " + cur.word) : (data.error || "Failed to click in game."));
+        } catch (err) {
+          setNotice("Action failed: " + err.message);
+        }
+      }
+
+      function openTileEditor(idx) {
+        state.editingTileIdx = idx;
+        const t = state.tiles[idx];
+        el.tileDialogTitle.textContent = "Tile Row " + (t.row + 1) + ", Column " + (t.col + 1);
+        el.tileLetterInput.value = t.letter === "Q" ? "QU" : (t.letter || "");
+        el.tileKindSelect.value = t.kind || "normal";
+        el.tileDialog.showModal();
+        el.tileLetterInput.focus();
+        el.tileLetterInput.select();
+      }
+
+      el.tileCancelBtn.addEventListener("click", () => el.tileDialog.close());
+
+      el.tileEditForm.addEventListener("submit", (ev) => {
+        ev.preventDefault();
+        if (state.editingTileIdx === null) return;
+        let raw = el.tileLetterInput.value.trim().toUpperCase().replace(/[^A-Z]/g, "");
+        if (raw === "QU") raw = "Q";
+        if (raw.length > 1) raw = raw[0];
+        let kind = el.tileKindSelect.value;
+        if (!raw && kind !== "locked") {
+          kind = "empty";
+        } else if (raw && (kind === "empty" || kind === "locked")) {
+          kind = "normal";
+        }
+        state.tiles[state.editingTileIdx].letter = kind === "locked" ? "" : raw;
+        state.tiles[state.editingTileIdx].kind = kind;
+        state.tiles[state.editingTileIdx].confidence = 1.0;
+        el.tileDialog.close();
+        requestSolveCurrent();
+      });
+
+      el.manualForm.addEventListener("submit", (ev) => {
+        ev.preventDefault();
+        const raw = el.manualGridInput.value.trim().toUpperCase().replace(/[^A-Z]/g, "");
+        if (raw.length < 3) {
+          setNotice("Enter at least 3 letters in the manual input box.");
+          return;
+        }
+        for (let i = 0; i < 16; i++) {
+          const ch = raw[i] || "";
+          state.tiles[i] = {
+            index: i,
+            row: Math.floor(i / 4),
+            col: i % 4,
+            letter: ch,
+            kind: ch ? "normal" : "empty",
+            confidence: ch ? 1.0 : 0.0
+          };
+        }
+        setNotice("");
+        requestSolveCurrent();
+      });
+
+      el.captureBtn.addEventListener("click", () => requestCapture(false, false));
+      el.resetCaptureBtn.addEventListener("click", () => requestCapture(true, false));
+      el.spellBtn.addEventListener("click", () => actInGame(false));
+      el.attackBtn.addEventListener("click", () => actInGame(true));
+
+      el.pinToggle.addEventListener("click", async () => {
+        const nextPinned = !state.pinned;
+        syncPinButton(nextPinned);
+        try {
+          const resp = await fetch("/api/pin", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ pinned: nextPinned, reposition: false })
+          });
+          const data = await resp.json();
+          if (typeof data.pinned === "boolean") syncPinButton(data.pinned);
+        } catch (_) {}
+      });
+
+      el.liveBtn.addEventListener("click", () => {
+        state.liveWatch = !state.liveWatch;
+        el.liveBtn.setAttribute("aria-pressed", String(state.liveWatch));
+        el.liveBtn.textContent = state.liveWatch ? "Auto: On" : "Auto: Off";
+        if (state.liveTimer) {
+          clearInterval(state.liveTimer);
+          state.liveTimer = null;
+        }
+        if (state.liveWatch) {
+          requestCapture(false, true);
+          state.liveTimer = setInterval(() => requestCapture(false, true), 1000);
+        }
+      });
+
+      function setSortMode(mode) {
+        state.sortBy = mode;
+        el.sortLongestBtn.setAttribute("aria-pressed", String(mode === "longest"));
+        el.sortDamageBtn.setAttribute("aria-pressed", String(mode === "damage"));
+        if (state.tiles.some((t) => t.letter)) {
+          requestSolveCurrent();
+        }
+      }
+
+      el.sortLongestBtn.addEventListener("click", () => setSortMode("longest"));
+      el.sortDamageBtn.addEventListener("click", () => setSortMode("damage"));
+
+      el.avoidPlaguedInput.addEventListener("change", () => {
+        state.avoidPlagued = el.avoidPlaguedInput.checked;
+        if (state.tiles.some((t) => t.letter)) {
+          requestSolveCurrent();
+        }
+      });
+
+      async function pollBackendState() {
+        try {
+          const resp = await fetch("/api/state?since=" + state.stateVersion);
+          if (!resp.ok) return;
+          const data = await resp.json();
+          if (data.changed) {
+            applyPayload(data, false);
+          } else {
+            updateGameStatus(data.game_found, data.game_title);
+            if (typeof data.pinned === "boolean") syncPinButton(data.pinned);
+          }
+        } catch (_) {}
+      }
+
+      renderGrid();
+      pollBackendState();
+      setInterval(pollBackendState, 700);
+    })();
+  </script>
+</body>
+</html>

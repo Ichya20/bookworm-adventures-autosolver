@@ -1,0 +1,357 @@
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import time
+import urllib.request
+
+import cv2
+import numpy as np
+from PIL import Image
+
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+from pak_assets import GameAssets
+from solver import solve_board
+from vision_win32 import (
+    analyze_grid_from_canvas,
+    locate_grid_box_800,
+    recognize_tile_50x50,
+    trim_printwindow_dpi_padding,
+)
+
+
+def render_synthetic_tile(
+    assets: GameAssets,
+    bg_kind: str,
+    letter: str,
+    shift_x: int = 2,
+    shift_y: int = 2,
+    with_pips: bool = True,
+) -> np.ndarray:
+    tile = assets.tile_bg_images[bg_kind].copy()
+    g = assets.glyph_map[letter]
+    dx0 = max(0, min(50 - g.raw_mk.shape[1], (50 - g.width) // 2 + g.ox + shift_x))
+    dy0 = shift_y
+    rh, rw = g.raw_mk.shape
+    x1, y1 = min(50, dx0 + rw), min(50, dy0 + rh)
+    alpha = g.raw_mk[: y1 - dy0, : x1 - dx0, None].astype(np.float32) / 255.0
+    tile[dy0:y1, dx0:x1] = (
+        tile[dy0:y1, dx0:x1] * (1.0 - alpha) + g.raw_fg[: y1 - dy0, : x1 - dx0] * alpha
+    ).astype(np.uint8)
+
+    if with_pips:
+        p_a = assets.pips_mk[:, :11, None].astype(np.float32) / 255.0
+        for px in (24, 30, 36):
+            tile[37:48, px : px + 11] = (
+                tile[37:48, px : px + 11] * (1.0 - p_a) + assets.pips_fg[:, :11] * p_a
+            ).astype(np.uint8)
+    return tile
+
+
+def test_1_pak_and_dictionary() -> GameAssets:
+    t0 = time.perf_counter()
+    assets = GameAssets()
+    elapsed = time.perf_counter() - t0
+    assert elapsed < 1.2, f"main.pak load took {elapsed:.3f}s (expected < 1.2s)"
+    assert assets.raw_word_count == 167624, f"Expected 167624 words, got {assets.raw_word_count}"
+
+    by_word = dict(zip(assets.display_words, assets.tokens_list))
+    for must_have in ("QUEEN", "QUARTZ", "AARDVARK", "ZYZZYVA"):
+        assert must_have in by_word, f"Missing expected word {must_have}"
+    assert "QAT" not in by_word and "QI" not in by_word, "Non-QU Q words must be excluded"
+    assert by_word["QUEEN"] == "QEEN" and len("QUEEN") == 5
+
+    print(
+        f"[TEST 1] PASS - main.pak loaded in {elapsed*1000:.0f} ms, "
+        f"{assets.raw_word_count} raw words ({len(assets.display_words)} playable)."
+    )
+    return assets
+
+
+def test_2_recognizer_benchmark(assets: GameAssets) -> None:
+    bgs = ["normal", "sapphire", "ruby", "diamond", "emerald", "plagued", "charred", "topaz"]
+    correct = 0
+    total = 0
+    mismatches: list[str] = []
+
+    for bg_kind in bgs:
+        for ch in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+            cell = render_synthetic_tile(assets, bg_kind, ch, shift_x=2, shift_y=2, with_pips=True)
+            pred_ch, _, score = recognize_tile_50x50(assets, cell)
+            total += 1
+            if pred_ch == ch:
+                correct += 1
+            else:
+                mismatches.append(f"{bg_kind}/{ch} -> {pred_ch} ({score})")
+
+    assert correct == 208 and total == 208, (
+        f"Glyph accuracy {correct}/{total} < 100%: {mismatches[:10]}"
+    )
+
+    # Special states: locked and empty.
+    locked_ch, locked_kind, _ = recognize_tile_50x50(assets, assets.locked_rgb)
+    assert locked_ch == "" and locked_kind == "locked", f"Locked tile failed: {(locked_ch, locked_kind)}"
+
+    empty_cell = np.full((50, 50, 3), [16, 12, 4], dtype=np.uint8)
+    empty_ch, empty_kind, _ = recognize_tile_50x50(assets, empty_cell)
+    assert empty_ch == "" and empty_kind == "empty", f"Empty cell failed: {(empty_ch, empty_kind)}"
+
+    # Tile background kind classification across key gem/ailment types.
+    kind_checks = ["normal", "diamond", "sapphire", "ruby", "emerald", "amethyst", "plagued", "smashed"]
+    for expected_kind in kind_checks:
+        cell = render_synthetic_tile(assets, expected_kind, "E", shift_x=0, shift_y=0, with_pips=False)
+        pred_ch, pred_kind, _ = recognize_tile_50x50(assets, cell)
+        assert pred_ch == "E" and pred_kind == expected_kind, (
+            f"Kind mismatch for {expected_kind}: got letter={pred_ch}, kind={pred_kind}"
+        )
+
+    print(
+        f"[TEST 2] PASS - CooperBlack24 benchmark {correct}/{total} (100.0%), "
+        f"locked/empty & {len(kind_checks)} gem/ailment kinds verified."
+    )
+
+
+def test_3_solver_speed_and_ranking(assets: GameAssets) -> None:
+    letters = list("QUARTZEENSINGLED")
+    tiles = []
+    for i, ch in enumerate(letters):
+        kind = "normal"
+        if i == 6:
+            kind = "diamond"  # First E is Diamond (+100%)
+        elif i == 7:
+            kind = "smashed"  # Second E is Smashed (0 weight)
+        tiles.append(
+            {
+                "index": i,
+                "row": i // 4,
+                "col": i % 4,
+                "letter": ch,
+                "kind": kind,
+                "confidence": 1.0,
+            }
+        )
+
+    t0 = time.perf_counter()
+    res_long = solve_board(assets, tiles, sort_by="longest", limit=50)
+    dt_ms = (time.perf_counter() - t0) * 1000.0
+    assert dt_ms < 50.0, f"Solve took {dt_ms:.2f} ms (expected < 50 ms)"
+    assert res_long["total_found"] > 100, f"Too few words found: {res_long['total_found']}"
+
+    lens = [w["char_len"] for w in res_long["words"]]
+    assert lens == sorted(lens, reverse=True), "Longest sort is not descending by char_len"
+
+    # Verify QUEEN specifically picks Diamond E (index 6) and normal E (index 14), skipping Smashed E (index 7).
+    res_queen = solve_board(assets, tiles, sort_by="damage", query="QUEEN", limit=10)
+    queen = next((w for w in res_queen["words"] if w["word"] == "QUEEN"), None)
+    assert queen is not None, "QUEEN was not found"
+    assert queen["char_len"] == 5 and queen["tile_len"] == 4
+    assert 6 in queen["tile_indices"] and 7 not in queen["tile_indices"], (
+        f"QUEEN should pick diamond E (6) over smashed E (7): {queen['tile_indices']}"
+    )
+
+    res_dmg = solve_board(assets, tiles, sort_by="damage", limit=50)
+    dmgs = [w["est_hearts"] for w in res_dmg["words"]]
+    assert dmgs == sorted(dmgs, reverse=True), "Damage sort is not descending by est_hearts"
+
+    print(
+        f"[TEST 3] PASS - Solved {res_long['total_found']} words in {dt_ms:.2f} ms; "
+        f"top longest={res_long['words'][0]['word']} ({res_long['words'][0]['char_len']} chars), "
+        f"top damage={res_dmg['words'][0]['word']} ({res_dmg['words'][0]['est_hearts']} hearts)."
+    )
+
+
+def test_4_http_api_and_ui() -> None:
+    port = 18765
+    proc = subprocess.Popen(
+        [sys.executable, str(HERE / "app.py"), "--port", str(port), "--no-browser", "--no-hotkeys"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    base = f"http://127.0.0.1:{port}"
+    try:
+        ready = False
+        for _ in range(40):
+            try:
+                with urllib.request.urlopen(base + "/", timeout=1.0) as resp:
+                    if resp.status == 200:
+                        ready = True
+                        html = resp.read().decode("utf-8")
+                        break
+            except Exception:
+                time.sleep(0.1)
+        assert ready, "Local HTTP server did not start within 4s"
+        assert '<html lang="en"' in html
+        assert "<main" in html and "<h1>" in html
+        assert "\u2014" not in html, "Em dash (U+2014) found in ui.html!"
+
+        # Check GET /api/state
+        with urllib.request.urlopen(base + "/api/state?since=0", timeout=2.0) as resp:
+            assert resp.status == 200
+            st = json.loads(resp.read().decode("utf-8"))
+            assert st["raw_word_count"] == 167624
+
+        # Check POST /api/solve
+        manual_tiles = [
+            {"index": i, "row": i // 4, "col": i % 4, "letter": ch, "kind": "normal", "confidence": 1.0}
+            for i, ch in enumerate("QUARTZEENSINGLED")
+        ]
+        req = urllib.request.Request(
+            base + "/api/solve",
+            data=json.dumps({"tiles": manual_tiles, "sort_by": "longest"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=2.0) as resp:
+            assert resp.status == 200
+            solved = json.loads(resp.read().decode("utf-8"))
+            assert solved["ok"] is True
+            assert solved["total_found"] > 100
+            assert len(solved["words"][0]["tile_indices"]) >= 3
+
+        # Check POST /api/capture handles both live game and no-game states gracefully.
+        cap_req = urllib.request.Request(
+            base + "/api/capture",
+            data=json.dumps({"reset_selection": False, "sort_by": "longest"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(cap_req, timeout=4.0) as resp:
+            assert resp.status == 200
+            cap = json.loads(resp.read().decode("utf-8"))
+            assert "game_found" in cap and "state_version" in cap
+
+        # Check POST /api/pin and POST /api/show.
+        pin_req = urllib.request.Request(
+            base + "/api/pin",
+            data=json.dumps({"pinned": True, "reposition": False}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(pin_req, timeout=2.0) as resp:
+            assert resp.status == 200
+            pin_res = json.loads(resp.read().decode("utf-8"))
+            assert pin_res["ok"] is True and pin_res["pinned"] is True
+
+        show_req = urllib.request.Request(base + "/api/show", data=b"", method="POST")
+        with urllib.request.urlopen(show_req, timeout=2.0) as resp:
+            assert resp.status == 200
+            show_res = json.loads(resp.read().decode("utf-8"))
+            assert show_res["ok"] is True
+
+        # Verify LexAutoSolver.exe exists and is compiled as IMAGE_SUBSYSTEM_WINDOWS_GUI (2).
+        exe_path = HERE.parent / "LexAutoSolver.exe"
+        assert exe_path.is_file(), f"Missing {exe_path}"
+        exe_bytes = exe_path.read_bytes()
+        pe_off = struct.unpack_from("<I", exe_bytes, 0x3C)[0]
+        magic = struct.unpack_from("<H", exe_bytes, pe_off + 24)[0]
+        subsystem_off = pe_off + 24 + (68 if magic in (0x10B, 0x20B) else 68)
+        subsystem = struct.unpack_from("<H", exe_bytes, subsystem_off)[0]
+        assert subsystem == 2, f"Expected Windows GUI subsystem (2), got {subsystem}"
+
+        # Verify zero em dashes (U+2014) and zero leftover Indonesian UI tokens across all source files.
+        id_tokens = (
+            "Tangkap",
+            "Serang",
+            "Semat:",
+            "Pantau:",
+            "Terpanjang",
+            "Terkuat",
+            "Jendela ",
+            "Gagal ",
+            "Beracun",
+            "Kosong",
+            "Simpan &",
+            "Opsi Tambahan",
+            "Hati)",
+        )
+        for fname in ("ui.html", "app.py", "pak_assets.py", "solver.py", "vision_win32.py", "launcher.cs"):
+            txt = (HERE / fname).read_text(encoding="utf-8")
+            assert "\u2014" not in txt, f"Em dash (U+2014) found in {fname}"
+            for tok in id_tokens:
+                assert tok not in txt, f"Leftover Indonesian token {tok!r} found in {fname}"
+
+        print(
+            f"[TEST 4] PASS - HTTP API 200 OK (/api/state, /api/solve, /api/capture, /api/pin, /api/show), "
+            f"LexAutoSolver.exe GUI subsystem={subsystem}, full English, 0 em-dashes, game_found={cap['game_found']}."
+        )
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=3.0)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+
+def test_5_windowed_dpi_and_real_screenshot(assets: GameAssets) -> None:
+    expected = "AGSNNEOPIFFIPOUI"
+    canvas_800 = np.full((600, 800, 3), [35, 90, 140], dtype=np.uint8)
+    canvas_800[309:600, 0:800] = assets.ui_bottom2_rgb
+    for i, ch in enumerate(expected):
+        r, c = divmod(i, 4)
+        cell = render_synthetic_tile(assets, "normal", ch, shift_x=0, shift_y=0, with_pips=True)
+        canvas_800[309 + r * 50 : 309 + (r + 1) * 50, 301 + c * 50 : 301 + (c + 1) * 50] = cell
+
+    # 1. Simulate 125% DPI PrintWindow buffer (800x600 rendered inside top-left of 1000x750 black bitmap).
+    padded = np.zeros((750, 1000, 3), dtype=np.uint8)
+    padded[:600, :800] = canvas_800
+    trimmed = trim_printwindow_dpi_padding(padded, 1000, 750)
+    assert trimmed.shape == (600, 800, 3), f"Expected trimmed (600, 800, 3), got {trimmed.shape}"
+
+    res_trimmed = analyze_grid_from_canvas(assets, trimmed)
+    got_trimmed = "".join(t["letter"] or "_" for t in res_trimmed["tiles"])
+    assert res_trimmed["board_detected"] is True
+    assert got_trimmed == expected, f"Trimmed board mismatch: {got_trimmed} != {expected}"
+    assert all(t["kind"] == "normal" for t in res_trimmed["tiles"])
+
+    # 2. Simulate untrimmed shifted/shrunk fallback (resize 1000x750 directly to 800x600 without trim).
+    shrunk = cv2.resize(padded, (800, 600), interpolation=cv2.INTER_AREA)
+    res_fallback = analyze_grid_from_canvas(assets, shrunk)
+    got_fallback = "".join(t["letter"] or "_" for t in res_fallback["tiles"])
+    assert res_fallback["board_detected"] is True
+    assert got_fallback == expected, f"Untrimmed fallback mismatch: {got_fallback} != {expected}"
+    assert res_fallback["pillar_score"] >= 0.58
+
+    # 3. Verify on an optional captured desktop screenshot if LEX_TEST_SCREENSHOT is set.
+    env_shot = os.environ.get("LEX_TEST_SCREENSHOT", "").strip()
+    real_shot_path = Path(env_shot) if env_shot else None
+    real_note = "skipped (set LEX_TEST_SCREENSHOT to test custom capture)"
+    if real_shot_path and real_shot_path.is_file():
+        shot = np.array(Image.open(real_shot_path).convert("RGB"))
+        gx, gy, gw, gh, psc = locate_grid_box_800(assets, shot)
+        assert psc >= 0.58, f"Pillar locator failed on real desktop screenshot: score={psc}"
+        grid_200 = cv2.resize(shot[gy : gy + gh, gx : gx + gw], (200, 200), interpolation=cv2.INTER_CUBIC)
+        got_real = ""
+        for r in range(4):
+            for c in range(4):
+                ch, kind, _ = recognize_tile_50x50(assets, grid_200[r * 50 : (r + 1) * 50, c * 50 : (c + 1) * 50])
+                assert kind == "normal", f"Real screenshot tile ({r},{c}) got kind={kind}"
+                got_real += ch or "_"
+        assert got_real == expected, f"Real screenshot mismatch: {got_real} != {expected}"
+        real_note = f"16/16 verified (pillar={psc:.2f})"
+
+    print(
+        f"[TEST 5] PASS - 125% DPI PrintWindow trim (600x800), untrimmed pillar fallback "
+        f"(box={res_fallback['grid_box']}, score={res_fallback['pillar_score']}), real screenshot: {real_note}."
+    )
+
+
+def main() -> int:
+    assets = test_1_pak_and_dictionary()
+    test_2_recognizer_benchmark(assets)
+    test_3_solver_speed_and_ranking(assets)
+    test_4_http_api_and_ui()
+    test_5_windowed_dpi_and_real_screenshot(assets)
+    print("ALL TESTS PASSED.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
