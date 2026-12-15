@@ -428,16 +428,16 @@ class SolverService:
                 if enabled:
                     hook_st = install_stage_hook(vol2_dir, cats if isinstance(cats, list) else None)
                     msg = (
-                        f"Auto-Platinum stage hook enabled for {len(hook_st['categories'])} categories. "
+                        f"Auto-Platinum Boss hook enabled for {len(hook_st['categories'])} categories. "
                         + (
-                            "Restart Vol. 2 once so it loads the new hook."
+                            "If Vol. 2 was launched before enabling the hook, restart Vol. 2 once; otherwise defeat any Boss Stage."
                             if vol2_running
-                            else "Launch Vol. 2 and clear any stage in Adventure Replay."
+                            else "Launch Vol. 2 and defeat any Boss Stage to trigger the Platinum badge popups."
                         )
                     )
                 else:
                     remove_stage_hook(vol2_dir)
-                    msg = "Auto-Platinum stage hook disabled and removed."
+                    msg = "Auto-Platinum Boss hook disabled and removed."
                 return {**self.get_badge_trainer_state(), "ok": True, "message": msg}
 
             if action in ("apply_profile", "restore_backup"):

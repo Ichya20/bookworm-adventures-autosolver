@@ -614,21 +614,70 @@ def test_8_vol2_platinum_badge_trainer() -> None:
         bt.restore_profile_backup(bwa_file)
         assert bwa_file.read_bytes() == raw_syn, "Backup restore must match original bytes exactly"
 
-        # 4. Stage Auto-Platinum LuaV hook lifecycle and syntax verification.
+        # 4. Boss Stage Auto-Platinum LuaV hook lifecycle, JeffLua syntax, and binary chunk verification.
         st_on = bt.install_stage_hook(tmp, ["Thesaurus", "Rainbow"])
         assert st_on["enabled"] is True and st_on["categories"] == ["Thesaurus", "Rainbow"]
         hook_bytes = Path(st_on["hook_path"]).read_bytes()
         assert hook_bytes.startswith(bt.LUAV_HEADER), "Invalid LuaV header in stage hook"
         hook_src = bt.build_stage_hook_source(["Thesaurus", "Rainbow"])
-        assert re.search(r"\b(then|end)\b", hook_src) is None, "JeffLua must not use Lua then/end keywords"
-        assert "gGetStartupScriptTable" in hook_src and "BattleEngine" in hook_src
+        assert re.search(r"\b(then|end|elseif)\b", hook_src) is None, (
+            "JeffLua must not use Lua then/end/elseif keywords"
+        )
+        assert "#" not in hook_src and "*self.mBadges > 0" in hook_src, (
+            "JeffLua must use *tbl length operator rather than #"
+        )
+        assert "EnemiesLeft() == 0" not in hook_src and "!self:EnemiesLeft()" in hook_src, (
+            "BattleEngine:EnemiesLeft() returns boolean false on Boss Stages"
+        )
+        for required_tok in (
+            "gGetStartupScriptTable",
+            "def __gLexBadgeTargets",
+            "RegisterLinkedClass",
+            "BattleEngine:Setup",
+            "BattleEngine:EndBattle",
+            "BattleEngine:FinishBadgeEffect",
+            "SetupBadgeEffect",
+            "dynCall@self:fn",
+        ):
+            assert required_tok in hook_src, f"Missing required JeffLua hook symbol: {required_tok}"
+
+        # Parse the generated LuaV 5.0.2 binary chunk and verify exact byte layout.
+        p = len(bt.LUAV_HEADER)
+        sl = struct.unpack_from("<I", hook_bytes, p)[0]
+        p += 4 + sl + 12
+        nlines = struct.unpack_from("<I", hook_bytes, p)[0]
+        p += 4 + 4 * nlines
+        nloc, nup = struct.unpack_from("<II", hook_bytes, p)
+        assert nloc == 0 and nup == 0
+        p += 8
+        nk = struct.unpack_from("<I", hook_bytes, p)[0]
+        assert nk == 3
+        p += 4
+        parsed_consts: list[str] = []
+        for _ in range(nk):
+            tag = hook_bytes[p]
+            assert tag == 5
+            cl = struct.unpack_from("<I", hook_bytes, p + 1)[0]
+            parsed_consts.append(hook_bytes[p + 5 : p + 5 + cl].rstrip(b"\x00").decode("latin1"))
+            p += 5 + cl
+        assert parsed_consts == ["pcall", "loadstring", hook_src]
+        np_child = struct.unpack_from("<I", hook_bytes, p)[0]
+        assert np_child == 0
+        p += 4
+        ncode = struct.unpack_from("<I", hook_bytes, p)[0]
+        assert ncode == 6
+        p += 4
+        vm_code = struct.unpack_from("<6I", hook_bytes, p)
+        assert vm_code[-1] == 0x0000801D
+        p += 4 * ncode
+        assert p == len(hook_bytes), f"Unexpected trailing bytes in LuaV chunk: {p} != {len(hook_bytes)}"
 
         st_off = bt.remove_stage_hook(tmp)
         assert st_off["enabled"] is False and not Path(st_on["hook_path"]).exists()
 
     print(
         f"[TEST 8] PASS - Vol. 2 BWA round-trip (synthetic + {real_checked} local profile), "
-        f"per-category/all-8 Platinum + backup restore, and LuaV stage hook verified."
+        f"per-category/all-8 Platinum + backup restore, and Boss Stage LuaV hook verified."
     )
 
 

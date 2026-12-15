@@ -779,10 +779,10 @@
         <summary>Vol. 2 Platinum Badges <span id="badgeSummaryMeta" class="summary-meta">Replay Trainer</span></summary>
         <div class="extra-body">
           <div class="extra-row">
-            <button id="hookToggleBtn" type="button" class="btn btn-util btn-toggled" aria-pressed="false">Auto-Platinum After Stage: Off</button>
+            <button id="hookToggleBtn" type="button" class="btn btn-util btn-toggled" aria-pressed="false">Auto-Platinum After Boss: Off</button>
             <button id="badgeRefreshBtn" type="button" class="btn btn-util">Refresh</button>
           </div>
-          <p class="badge-help">When Auto-Platinum is On, clearing any stage in Vol. 2 awards Platinum in-game for the checked categories below.</p>
+          <p class="badge-help">When Auto-Platinum is On, defeating any Boss Stage in Vol. 2 shows the in-game Platinum badge popup and saves Platinum for every checked category below.</p>
 
           <div>
             <label for="badgeProfileSelect" class="field-label">Vol. 2 Save Profile (.bwa)</label>
@@ -1479,8 +1479,8 @@
         el.hookToggleBtn.disabled = !badgeState.vol2Found;
         el.hookToggleBtn.setAttribute("aria-pressed", String(badgeState.hookEnabled));
         el.hookToggleBtn.textContent = badgeState.hookEnabled
-          ? "Auto-Platinum After Stage: On"
-          : "Auto-Platinum After Stage: Off";
+          ? "Auto-Platinum After Boss: On"
+          : "Auto-Platinum After Boss: Off";
 
         el.badgeProfileSelect.innerHTML = "";
         if (!badgeState.profiles.length) {
@@ -1532,12 +1532,16 @@
           cb.addEventListener("change", () => {
             if (cb.checked) badgeState.checkedCats.add(cat.id);
             else badgeState.checkedCats.delete(cat.id);
-            if (badgeState.hookEnabled && badgeState.checkedCats.size > 0) {
-              postBadgeAction({
-                action: "set_hook",
-                enabled: true,
-                categories: Array.from(badgeState.checkedCats)
-              });
+            if (badgeState.hookEnabled) {
+              if (badgeState.checkedCats.size > 0) {
+                postBadgeAction({
+                  action: "set_hook",
+                  enabled: true,
+                  categories: Array.from(badgeState.checkedCats)
+                });
+              } else {
+                setBadgeMsg("Check at least one badge category for the Boss Stage popup, or turn Auto-Platinum Off.");
+              }
             }
           });
 
