@@ -84,6 +84,7 @@ BADGE_CATEGORIES: list[dict[str, str]] = [
 
 BADGE_BY_ID: dict[str, dict[str, str]] = {c["id"]: c for c in BADGE_CATEGORIES}
 HOOK_REL_PATH = Path("scripts") / "packs" / "zz_lex_badge_trainer.luc"
+HOOK_CFG_REL_PATH = Path("scripts") / "packs" / "zz_lex_badge_trainer.txt"
 LUAV_HEADER = b"\x1bLuaV\x01\x01\x04\x04\x04\x06\x08\t\t\x08" + struct.pack(
     "<d", 3.14159265358979323846e7
 )
@@ -359,186 +360,219 @@ def find_vol2_game_dir(active_exe_path: str = "") -> Path | None:
     return None
 
 
-def build_stage_hook_source(category_ids: list[str] | None = None) -> str:
+def _normalize_selected_categories(category_ids: list[str] | None = None) -> list[str]:
     if category_ids is None:
-        selected = [c["id"] for c in BADGE_CATEGORIES]
-    else:
-        selected = [cid for cid in category_ids if cid in BADGE_BY_ID]
-    if not selected:
-        selected = [c["id"] for c in BADGE_CATEGORIES]
+        return [c["id"] for c in BADGE_CATEGORIES]
+    selected = [cid for cid in category_ids if cid in BADGE_BY_ID]
+    return selected if selected else [c["id"] for c in BADGE_CATEGORIES]
 
-    cat_rows = []
-    for cid in selected:
-        c = BADGE_BY_ID[cid]
-        cat_rows.append(
-            f'{{k="{c["profile_key"]}", n="{c["name"]}", b="{c["big_img"]}", t="{c["tt_img"]}"}}'
-        )
-    table_lit = ", ".join(cat_rows)
+
+def build_stage_hook_source(category_ids: list[str] | None = None) -> str:
+    selected = _normalize_selected_categories(category_ids)
+    all_rows = [
+        f'{{k="{c["profile_key"]}", n="{c["name"]}", b="{c["big_img"]}", t="{c["tt_img"]}"}}'
+        for c in BADGE_CATEGORIES
+    ]
+    all_table_lit = ", ".join(all_rows)
     marker = ",".join(selected)
 
-    # Uses PopCap JeffLua C-style block syntax ({ ... }, def, &&, ||, ~=, *tbl, dynCall@self:fn).
+    # PopCap JeffLua forbids non-local nested functions, so every def/function stays top-level.
     return (
         f'local __LEX_PLATINUM_CATS = "{marker}";\n'
         "function gGetStartupScriptTable()\n"
         "{\n"
         "    return {};\n"
         "}\n"
-        "def __gLexBadgeTargets = {" + table_lit + "};\n"
-        'if (!table.contains(_G, "__gLexBadgeHookInstalled"))\n'
+        "def __gLexAllBadges = {" + all_table_lit + "};\n"
+        'def __gLexDefaultCats = "," .. __LEX_PLATINUM_CATS .. ",";\n'
+        "def __gLexDynCall = {};\n"
+        "def __gLexMethods = {};\n"
+        "def __gLexSt = {attached=false, useLiveFile=false, origReg=nil, origSetup=nil, origEnd=nil, origFinish=nil, deferBoss=false, inDeferred=false, pendingWinner=nil, pendingLoser=nil};\n"
+        "function __LexReadActiveCats()\n"
         "{\n"
-        "    def __gLexBadgeHookInstalled = true;\n"
-        "    local attached = false;\n"
-        "    function __LexAttachBattleEngine()\n"
+        '    if (table.contains(_G, "io") && io ~= nil)\n'
         "    {\n"
-        '        if (attached || !table.contains(_G, "BattleEngine") || BattleEngine == nil)\n'
+        '        local f = io.open("scripts/packs/zz_lex_badge_trainer.txt", "rb");\n'
+        "        if (f ~= nil)\n"
         "        {\n"
-        "            return;\n"
-        "        }\n"
-        "        attached = true;\n"
-        "        local dynCall = {};\n"
-        '        local origSetup = BattleEngine["Setup"];\n'
-        '        local origEnd = BattleEngine["EndBattle"];\n'
-        '        local origFinish = BattleEngine["FinishBadgeEffect"];\n'
-        "        local deferBossEnd = false;\n"
-        "        local inDeferredEnd = false;\n"
-        "        local pendingWinner = nil;\n"
-        "        local pendingLoser = nil;\n"
-        "        if (origSetup ~= nil)\n"
-        "        {\n"
-        "            function BattleEngine:Setup()\n"
+        '            local raw = f:read("*a");\n'
+        "            f:close();\n"
+        "            if (raw ~= nil)\n"
         "            {\n"
-        "                deferBossEnd = false;\n"
-        "                inDeferredEnd = false;\n"
-        "                pendingWinner = nil;\n"
-        "                pendingLoser = nil;\n"
-        "                dynCall.fn = origSetup;\n"
-        "                return dynCall@self:fn();\n"
+        "                return raw;\n"
         "            }\n"
         "        }\n"
-        "        if (origEnd ~= nil && origFinish ~= nil)\n"
+        "        if (__gLexSt.useLiveFile)\n"
         "        {\n"
-        "            function BattleEngine:EndBattle(winner, loser)\n"
+        '            return "";\n'
+        "        }\n"
+        "    }\n"
+        "    return __gLexDefaultCats;\n"
+        "}\n"
+        "function __LexCall0(fn, obj)\n"
+        "{\n"
+        "    __gLexDynCall.fn = fn;\n"
+        "    return __gLexDynCall@obj:fn();\n"
+        "}\n"
+        "function __LexCall2(fn, obj, a, b)\n"
+        "{\n"
+        "    __gLexDynCall.fn = fn;\n"
+        "    return __gLexDynCall@obj:fn(a, b);\n"
+        "}\n"
+        "function __gLexMethods:Setup()\n"
+        "{\n"
+        "    __gLexSt.deferBoss = false;\n"
+        "    __gLexSt.inDeferred = false;\n"
+        "    __gLexSt.pendingWinner = nil;\n"
+        "    __gLexSt.pendingLoser = nil;\n"
+        "    return __LexCall0(__gLexSt.origSetup, self);\n"
+        "}\n"
+        "function __gLexMethods:EndBattle(winner, loser)\n"
+        "{\n"
+        "    local timed = false;\n"
+        '    if (table.contains(_G, "gTimedMode"))\n'
+        "    {\n"
+        "        timed = gTimedMode;\n"
+        "    }\n"
+        "    if (!timed && !__gLexSt.deferBoss && !__gLexSt.inDeferred && winner ~= nil && winner == self.mPlayerPtr && !self:EnemiesLeft())\n"
+        "    {\n"
+        "        local activeCats = __LexReadActiveCats();\n"
+        '        if (activeCats ~= "")\n'
+        "        {\n"
+        "            local prof = nil;\n"
+        '            if (table.contains(_G, "profile"))\n'
         "            {\n"
-        "                local timed = false;\n"
-        '                if (:table.contains(:_G, "gTimedMode"))\n'
+        "                prof = profile;\n"
+        "            }\n"
+        "            local cmn = nil;\n"
+        '            if (table.contains(_G, "common"))\n'
+        "            {\n"
+        "                cmn = common;\n"
+        "            }\n"
+        "            if (prof ~= nil)\n"
+        "            {\n"
+        '                prof:Set("AdventureComplete", true);\n'
+        "            }\n"
+        "            for idx, item in __gLexAllBadges\n"
+        "            {\n"
+        '                if (string.find(activeCats, "," .. item.n .. ",") ~= nil)\n'
         "                {\n"
-        "                    timed = :gTimedMode;\n"
-        "                }\n"
-        "                if (!timed && !deferBossEnd && !inDeferredEnd && winner ~= nil && winner == self.mPlayerPtr && !self:EnemiesLeft())\n"
-        "                {\n"
-        '                    if (:table.contains(:_G, "loadfile") && :table.contains(:_G, "pcall"))\n'
-        "                    {\n"
-        '                        local chunk = :loadfile("scripts/packs/zz_lex_badge_trainer.luc");\n'
-        "                        if (chunk ~= nil)\n"
-        "                        {\n"
-        "                            :pcall(chunk);\n"
-        "                        }\n"
-        "                    }\n"
-        "                    local liveTargets = :__gLexBadgeTargets;\n"
-        "                    local prof = nil;\n"
-        '                    if (:table.contains(:_G, "profile"))\n'
-        "                    {\n"
-        "                        prof = :profile;\n"
-        "                    }\n"
-        "                    local cmn = nil;\n"
-        '                    if (:table.contains(:_G, "common"))\n'
-        "                    {\n"
-        "                        cmn = :common;\n"
-        "                    }\n"
         "                    if (prof ~= nil)\n"
         "                    {\n"
-        '                        prof:Set("AdventureComplete", true);\n'
+        "                        prof:Set(item.k, 3);\n"
         "                    }\n"
-        "                    if (liveTargets ~= nil)\n"
+        "                    local updated = false;\n"
+        "                    if (self.mBadges ~= nil)\n"
         "                    {\n"
-        "                        for idx, item in liveTargets\n"
+        "                        for bk, bv in self.mBadges\n"
         "                        {\n"
-        "                            if (prof ~= nil)\n"
+        "                            if (bv ~= nil && bv.mName == item.n)\n"
         "                            {\n"
-        "                                prof:Set(item.k, 3);\n"
-        "                            }\n"
-        "                            local updated = false;\n"
-        "                            if (self.mBadges ~= nil)\n"
-        "                            {\n"
-        "                                for bk, bv in self.mBadges\n"
-        "                                {\n"
-        "                                    if (bv ~= nil && bv.mName == item.n)\n"
-        "                                    {\n"
-        "                                        bv.mLevel = 3;\n"
-        '                                        bv.mNextDesc = "";\n'
-        "                                        updated = true;\n"
-        "                                    }\n"
-        "                                }\n"
-        "                            }\n"
-        "                            if (!updated && self.mBadges ~= nil && cmn ~= nil && :table.contains(:_G, item.b) && :table.contains(:_G, item.t))\n"
-        "                            {\n"
-        "                                local bigImg = :_G[item.b];\n"
-        "                                local ttImg = :_G[item.t];\n"
-        "                                if (bigImg ~= nil && ttImg ~= nil)\n"
-        "                                {\n"
-        '                                    cmn.Append(self.mBadges, {mImage=bigImg, mTitle=ttImg, mName=item.n, mLevel=3, mNextDesc=""});\n'
-        "                                }\n"
+        "                                bv.mLevel = 3;\n"
+        '                                bv.mNextDesc = "";\n'
+        "                                updated = true;\n"
         "                            }\n"
         "                        }\n"
         "                    }\n"
-        "                    if (prof ~= nil)\n"
+        "                    if (!updated && self.mBadges ~= nil && cmn ~= nil && table.contains(_G, item.b) && table.contains(_G, item.t))\n"
         "                    {\n"
-        "                        prof:Save();\n"
-        "                    }\n"
-        "                    if (self.mBadges ~= nil && *self.mBadges > 0 && !self.mInterruptState)\n"
-        "                    {\n"
-        "                        deferBossEnd = true;\n"
-        "                        pendingWinner = winner;\n"
-        "                        pendingLoser = loser;\n"
-        "                        self:SetupBadgeEffect();\n"
-        "                        return;\n"
+        "                        local bigImg = _G[item.b];\n"
+        "                        local ttImg = _G[item.t];\n"
+        "                        if (bigImg ~= nil && ttImg ~= nil)\n"
+        "                        {\n"
+        '                            cmn.Append(self.mBadges, {mImage=bigImg, mTitle=ttImg, mName=item.n, mLevel=3, mNextDesc=""});\n'
+        "                        }\n"
         "                    }\n"
         "                }\n"
-        "                dynCall.fn = origEnd;\n"
-        "                return dynCall@self:fn(winner, loser);\n"
         "            }\n"
-        "            function BattleEngine:FinishBadgeEffect()\n"
+        "            if (prof ~= nil)\n"
         "            {\n"
-        "                dynCall.fn = origFinish;\n"
-        "                local r = dynCall@self:fn();\n"
-        "                if (deferBossEnd)\n"
-        "                {\n"
-        "                    if (self.mBadges ~= nil && *self.mBadges > 0 && !self.mInterruptState)\n"
-        "                    {\n"
-        "                        self:SetupBadgeEffect();\n"
-        "                    }\n"
-        "                    else\n"
-        "                    {\n"
-        "                        deferBossEnd = false;\n"
-        "                        inDeferredEnd = true;\n"
-        "                        local w = pendingWinner;\n"
-        "                        local l = pendingLoser;\n"
-        "                        pendingWinner = nil;\n"
-        "                        pendingLoser = nil;\n"
-        "                        dynCall.fn = origEnd;\n"
-        "                        dynCall@self:fn(w, l);\n"
-        "                        inDeferredEnd = false;\n"
-        "                    }\n"
-        "                }\n"
-        "                return r;\n"
+        "                prof:Save();\n"
+        "            }\n"
+        "            if (self.mBadges ~= nil && *self.mBadges > 0 && !self.mInterruptState)\n"
+        "            {\n"
+        "                __gLexSt.deferBoss = true;\n"
+        "                __gLexSt.pendingWinner = winner;\n"
+        "                __gLexSt.pendingLoser = loser;\n"
+        "                self:SetupBadgeEffect();\n"
+        "                return;\n"
         "            }\n"
         "        }\n"
         "    }\n"
-        "    __LexAttachBattleEngine();\n"
-        '    if (!attached && table.contains(_G, "RegisterLinkedClass"))\n'
+        "    return __LexCall2(__gLexSt.origEnd, self, winner, loser);\n"
+        "}\n"
+        "function __gLexMethods:FinishBadgeEffect()\n"
+        "{\n"
+        "    local r = __LexCall0(__gLexSt.origFinish, self);\n"
+        "    if (__gLexSt.deferBoss)\n"
         "    {\n"
-        "        local origReg = RegisterLinkedClass;\n"
-        "        function RegisterLinkedClass(theClassName, theClass)\n"
+        "        if (self.mBadges ~= nil && *self.mBadges > 0 && !self.mInterruptState)\n"
         "        {\n"
-        "            local res = origReg(theClassName, theClass);\n"
-        '            if (theClassName == "BattleEngine")\n'
-        "            {\n"
-        "                __LexAttachBattleEngine();\n"
-        "            }\n"
-        "            return res;\n"
+        "            self:SetupBadgeEffect();\n"
         "        }\n"
+        "        else\n"
+        "        {\n"
+        "            __gLexSt.deferBoss = false;\n"
+        "            __gLexSt.inDeferred = true;\n"
+        "            local w = __gLexSt.pendingWinner;\n"
+        "            local l = __gLexSt.pendingLoser;\n"
+        "            __gLexSt.pendingWinner = nil;\n"
+        "            __gLexSt.pendingLoser = nil;\n"
+        "            __LexCall2(__gLexSt.origEnd, self, w, l);\n"
+        "            __gLexSt.inDeferred = false;\n"
+        "        }\n"
+        "    }\n"
+        "    return r;\n"
+        "}\n"
+        "function __LexAttachBattleEngine(beTbl)\n"
+        "{\n"
+        "    if (__gLexSt.attached || beTbl == nil)\n"
+        "    {\n"
+        "        return;\n"
+        "    }\n"
+        "    __gLexSt.attached = true;\n"
+        '    __gLexSt.origSetup = beTbl["Setup"];\n'
+        '    __gLexSt.origEnd = beTbl["EndBattle"];\n'
+        '    __gLexSt.origFinish = beTbl["FinishBadgeEffect"];\n'
+        "    if (__gLexSt.origSetup ~= nil)\n"
+        "    {\n"
+        '        beTbl["Setup"] = __gLexMethods["Setup"];\n'
+        "    }\n"
+        "    if (__gLexSt.origEnd ~= nil && __gLexSt.origFinish ~= nil)\n"
+        "    {\n"
+        '        beTbl["EndBattle"] = __gLexMethods["EndBattle"];\n'
+        '        beTbl["FinishBadgeEffect"] = __gLexMethods["FinishBadgeEffect"];\n'
+        "    }\n"
+        '    print("[LexBadgeTrainer] Attached to BattleEngine");\n'
+        "}\n"
+        "function __LexRegisterLinkedClass(theClassName, theClass)\n"
+        "{\n"
+        "    local res = __gLexSt.origReg(theClassName, theClass);\n"
+        '    if (theClassName == "BattleEngine")\n'
+        "    {\n"
+        "        __LexAttachBattleEngine(theClass);\n"
+        "    }\n"
+        "    return res;\n"
+        "}\n"
+        'if (table.contains(_G, "io") && io ~= nil)\n'
+        "{\n"
+        '    local probe = io.open("scripts/packs/zz_lex_badge_trainer.txt", "rb");\n'
+        "    if (probe ~= nil)\n"
+        "    {\n"
+        "        probe:close();\n"
+        "        __gLexSt.useLiveFile = true;\n"
         "    }\n"
         "}\n"
+        'if (table.contains(_G, "BattleEngine") && BattleEngine ~= nil)\n'
+        "{\n"
+        "    __LexAttachBattleEngine(BattleEngine);\n"
+        "}\n"
+        'if (!__gLexSt.attached && table.contains(_G, "RegisterLinkedClass") && __gLexSt.origReg == nil)\n'
+        "{\n"
+        "    __gLexSt.origReg = RegisterLinkedClass;\n"
+        "    RegisterLinkedClass = __LexRegisterLinkedClass;\n"
+        "}\n"
+        'print("[LexBadgeTrainer] Boss Platinum hook active");\n'
     )
 
 
@@ -585,21 +619,27 @@ def build_luav_chunk(
 
 def install_stage_hook(vol2_dir: Path, category_ids: list[str] | None = None) -> dict[str, Any]:
     vol2_dir = Path(vol2_dir)
+    selected = _normalize_selected_categories(category_ids)
     hook_path = vol2_dir / HOOK_REL_PATH
+    cfg_path = vol2_dir / HOOK_CFG_REL_PATH
     hook_path.parent.mkdir(parents=True, exist_ok=True)
-    src = build_stage_hook_source(category_ids)
+    src = build_stage_hook_source(selected)
     chunk = build_luav_chunk(src)
     tmp_path = Path(str(hook_path) + ".tmp")
     tmp_path.write_bytes(chunk)
     os.replace(tmp_path, hook_path)
+    tmp_cfg = Path(str(cfg_path) + ".tmp")
+    tmp_cfg.write_text("," + ",".join(selected) + ",", encoding="ascii")
+    os.replace(tmp_cfg, cfg_path)
     return get_stage_hook_state(vol2_dir)
 
 
 def remove_stage_hook(vol2_dir: Path) -> dict[str, Any]:
     vol2_dir = Path(vol2_dir)
-    hook_path = vol2_dir / HOOK_REL_PATH
-    if hook_path.is_file():
-        hook_path.unlink()
+    for rel in (HOOK_REL_PATH, HOOK_CFG_REL_PATH):
+        p = vol2_dir / rel
+        if p.is_file():
+            p.unlink()
     return get_stage_hook_state(vol2_dir)
 
 
@@ -613,6 +653,7 @@ def get_stage_hook_state(vol2_dir: Path | None) -> dict[str, Any]:
             "vol2_dir": "",
         }
     hook_path = Path(vol2_dir) / HOOK_REL_PATH
+    cfg_path = Path(vol2_dir) / HOOK_CFG_REL_PATH
     if not hook_path.is_file():
         return {
             "enabled": False,
@@ -622,12 +663,18 @@ def get_stage_hook_state(vol2_dir: Path | None) -> dict[str, Any]:
         }
     selected = list(all_ids)
     try:
-        raw = hook_path.read_bytes().decode("latin1", errors="ignore")
-        m = re.search(r'__LEX_PLATINUM_CATS\s*=\s*"([A-Za-z,]+)"', raw)
-        if m:
-            parsed = [x for x in m.group(1).split(",") if x in BADGE_BY_ID]
-            if parsed:
-                selected = parsed
+        if cfg_path.is_file():
+            cfg_txt = cfg_path.read_text(encoding="ascii", errors="ignore")
+            parsed_cfg = [x for x in cfg_txt.strip().split(",") if x in BADGE_BY_ID]
+            if parsed_cfg:
+                selected = parsed_cfg
+        else:
+            raw = hook_path.read_bytes().decode("latin1", errors="ignore")
+            m = re.search(r'__LEX_PLATINUM_CATS\s*=\s*"([A-Za-z,]+)"', raw)
+            if m:
+                parsed = [x for x in m.group(1).split(",") if x in BADGE_BY_ID]
+                if parsed:
+                    selected = parsed
     except Exception:
         pass
     return {

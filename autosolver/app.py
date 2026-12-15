@@ -441,6 +441,15 @@ class SolverService:
                 return {**self.get_badge_trainer_state(), "ok": True, "message": msg}
 
             if action in ("apply_profile", "restore_backup"):
+                if vol2_running:
+                    return {
+                        **self.get_badge_trainer_state(),
+                        "ok": False,
+                        "error": (
+                            "Close Bookworm Adventures Vol. 2 before editing or restoring .bwa save files directly "
+                            "(Vol. 2 overwrites .bwa on exit). While playing, use Auto-Platinum After Boss: On."
+                        ),
+                    }
                 req_path_raw = str(body.get("profile_path", "")).strip()
                 known = {Path(p["path"]).resolve(): p for p in discover_vol2_profiles()}
                 try:
@@ -470,15 +479,9 @@ class SolverService:
                             {str(k): int(v) for k, v in levels.items()},
                             unlock_replay=bool(body.get("unlock_replay", True)),
                         )
-                        note = ""
-                        if vol2_running:
-                            plat_cats = [str(k) for k, v in levels.items() if int(v) == 3]
-                            if vol2_dir is not None and plat_cats:
-                                install_stage_hook(vol2_dir, plat_cats)
-                            note = " Vol. 2 is open right now: restart it so the running process does not overwrite the save on exit."
                         msg = (
                             f"Updated {prof['name']}.bwa ({prof['platinum_count']}/8 Platinum; "
-                            f"backup saved).{note}"
+                            "backup saved). Launch Vol. 2 to see the updated badges."
                         )
                 except Exception as exc:
                     return {

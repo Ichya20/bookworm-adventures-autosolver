@@ -614,9 +614,11 @@ def test_8_vol2_platinum_badge_trainer() -> None:
         bt.restore_profile_backup(bwa_file)
         assert bwa_file.read_bytes() == raw_syn, "Backup restore must match original bytes exactly"
 
-        # 4. Boss Stage Auto-Platinum LuaV hook lifecycle, JeffLua syntax, and binary chunk verification.
+        # 4. Boss Stage Auto-Platinum LuaV hook lifecycle, flat JeffLua syntax, and binary chunk verification.
         st_on = bt.install_stage_hook(tmp, ["Thesaurus", "Rainbow"])
         assert st_on["enabled"] is True and st_on["categories"] == ["Thesaurus", "Rainbow"]
+        cfg_file = tmp / bt.HOOK_CFG_REL_PATH
+        assert cfg_file.is_file() and cfg_file.read_text(encoding="ascii") == ",Thesaurus,Rainbow,"
         hook_bytes = Path(st_on["hook_path"]).read_bytes()
         assert hook_bytes.startswith(bt.LUAV_HEADER), "Invalid LuaV header in stage hook"
         hook_src = bt.build_stage_hook_source(["Thesaurus", "Rainbow"])
@@ -629,15 +631,35 @@ def test_8_vol2_platinum_badge_trainer() -> None:
         assert "EnemiesLeft() == 0" not in hook_src and "!self:EnemiesLeft()" in hook_src, (
             "BattleEngine:EnemiesLeft() returns boolean false on Boss Stages"
         )
+        assert ", 1, true)" not in hook_src, (
+            "JeffLua string.find is 0-indexed and must not start at index 1"
+        )
+        # Every function/def declaration must be at brace depth 0 (JeffLua forbids non-local nested functions).
+        depth = 0
+        for line_no, raw_line in enumerate(hook_src.splitlines(), 1):
+            stripped = raw_line.strip()
+            if stripped.startswith(("function ", "def ")):
+                assert depth == 0, f"Nested declaration at line {line_no} (depth={depth}): {stripped}"
+            in_str = False
+            for ch in raw_line:
+                if ch == '"':
+                    in_str = not in_str
+                elif not in_str:
+                    if ch == "{":
+                        depth += 1
+                    elif ch == "}":
+                        depth -= 1
+        assert depth == 0, f"Unbalanced braces in JeffLua hook (final depth={depth})"
         for required_tok in (
             "gGetStartupScriptTable",
-            "def __gLexBadgeTargets",
-            "RegisterLinkedClass",
-            "BattleEngine:Setup",
-            "BattleEngine:EndBattle",
-            "BattleEngine:FinishBadgeEffect",
+            "def __gLexAllBadges",
+            "RegisterLinkedClass = __LexRegisterLinkedClass",
+            "function __gLexMethods:Setup()",
+            "function __gLexMethods:EndBattle(winner, loser)",
+            "function __gLexMethods:FinishBadgeEffect()",
             "SetupBadgeEffect",
-            "dynCall@self:fn",
+            "__gLexDynCall@obj:fn",
+            'print("[LexBadgeTrainer] Boss Platinum hook active")',
         ):
             assert required_tok in hook_src, f"Missing required JeffLua hook symbol: {required_tok}"
 
@@ -673,7 +695,8 @@ def test_8_vol2_platinum_badge_trainer() -> None:
         assert p == len(hook_bytes), f"Unexpected trailing bytes in LuaV chunk: {p} != {len(hook_bytes)}"
 
         st_off = bt.remove_stage_hook(tmp)
-        assert st_off["enabled"] is False and not Path(st_on["hook_path"]).exists()
+        assert st_off["enabled"] is False
+        assert not Path(st_on["hook_path"]).exists() and not cfg_file.exists()
 
     print(
         f"[TEST 8] PASS - Vol. 2 BWA round-trip (synthetic + {real_checked} local profile), "
