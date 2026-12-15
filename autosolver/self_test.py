@@ -275,6 +275,12 @@ def test_4_http_api_and_ui() -> None:
             show_res = json.loads(resp.read().decode("utf-8"))
             assert show_res["ok"] is True
 
+        # Check GET /api/badges
+        with urllib.request.urlopen(base + "/api/badges", timeout=2.0) as resp:
+            assert resp.status == 200
+            bdg = json.loads(resp.read().decode("utf-8"))
+            assert bdg["ok"] is True and len(bdg["categories"]) == 8
+
         # Verify LexAutoSolver.exe exists and is compiled as IMAGE_SUBSYSTEM_WINDOWS_GUI (2).
         exe_path = HERE.parent / "LexAutoSolver.exe"
         assert exe_path.is_file(), f"Missing {exe_path}"
@@ -301,7 +307,15 @@ def test_4_http_api_and_ui() -> None:
             "Opsi Tambahan",
             "Hati)",
         )
-        for fname in ("ui.html", "app.py", "pak_assets.py", "solver.py", "vision_win32.py", "launcher.cs"):
+        for fname in (
+            "ui.html",
+            "app.py",
+            "badge_trainer.py",
+            "pak_assets.py",
+            "solver.py",
+            "vision_win32.py",
+            "launcher.cs",
+        ):
             txt = (HERE / fname).read_text(encoding="utf-8")
             assert "\u2014" not in txt, f"Em dash (U+2014) found in {fname}"
             for tok in id_tokens:
@@ -544,6 +558,80 @@ def test_7_vol2_wildcards_and_tiles(assets: GameAssets) -> None:
     )
 
 
+def test_8_vol2_platinum_badge_trainer() -> None:
+    import re
+    import tempfile
+
+    import badge_trainer as bt
+
+    # 1. Synthetic BWA round-trip covering all 6 binary tags (int, float_str, bool, str, table, nil).
+    sample_items = [
+        ("AdventureComplete", ("bool", 0)),
+        ("BadgeBeatdown", ("int", 0)),
+        ("BadgeThesaurus", ("int", 2)),
+        ("SampleTable", ("table", [
+            (("int_k", 0), ("table", [
+                (("str_k", b"mLetter"), ("str", b"Q")),
+                (("str_k", b"mAttributes"), ("table", [(("int_k", 1), ("nil", None))])),
+            ])),
+            (("int_k", 1), ("str", b"Rainbow")),
+        ])),
+        ("XPPercent", ("float_str", b"0.250000")),
+    ]
+    raw_syn = bt.encode_bwa_items(sample_items)
+    assert bt.encode_bwa_items(bt.parse_bwa_bytes(raw_syn)) == raw_syn, "Synthetic BWA round-trip failed"
+
+    # 2. Read-only byte-exact round-trip check on any discovered real Vol. 2 .bwa profile.
+    real_checked = 0
+    for prof in bt.discover_vol2_profiles():
+        real_raw = Path(prof["path"]).read_bytes()
+        assert bt.encode_bwa_items(bt.parse_bwa_bytes(real_raw)) == real_raw, (
+            f"Real BWA round-trip mismatch on {prof['name']}"
+        )
+        real_checked += 1
+
+    # 3. Profile per-category Platinum apply, All-8 Platinum apply, backup, and restore in temp dir.
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir)
+        bwa_file = tmp / "Tester.bwa"
+        bwa_file.write_bytes(raw_syn)
+
+        p1 = bt.apply_profile_badges(bwa_file, {"Rainbow": 3})
+        assert p1["badges"]["Rainbow"]["level"] == 3 and p1["badges"]["Rainbow"]["level_name"] == "Platinum"
+        assert p1["badges"]["Thesaurus"]["level"] == 2  # untouched
+        assert p1["adventure_complete"] is True
+        assert p1["has_backup"] is True
+        parsed_keys = [k for k, _ in bt.parse_bwa_bytes(bwa_file.read_bytes())]
+        assert parsed_keys == sorted(parsed_keys), "BWA top-level keys must stay ASCII-sorted"
+
+        p_all = bt.apply_profile_badges(bwa_file, {c["id"]: 3 for c in bt.BADGE_CATEGORIES})
+        assert p_all["platinum_count"] == 8
+        kv_all = dict(bt.parse_bwa_bytes(bwa_file.read_bytes()))
+        assert kv_all["Obliterates"][1] >= 20
+        assert kv_all["TotalOneWordKills"][1] >= 50
+        assert kv_all["TotalBonusWords"][1] >= 50
+
+        bt.restore_profile_backup(bwa_file)
+        assert bwa_file.read_bytes() == raw_syn, "Backup restore must match original bytes exactly"
+
+        # 4. Stage Auto-Platinum LuaV hook lifecycle and syntax verification.
+        st_on = bt.install_stage_hook(tmp, ["Thesaurus", "Rainbow"])
+        assert st_on["enabled"] is True and st_on["categories"] == ["Thesaurus", "Rainbow"]
+        hook_bytes = Path(st_on["hook_path"]).read_bytes()
+        assert hook_bytes.startswith(bt.LUAV_HEADER), "Invalid LuaV header in stage hook"
+        hook_src = bt.build_stage_hook_source(["Thesaurus", "Rainbow"])
+        assert re.search(r"\b(then|end)\b", hook_src) is None, "JeffLua must not use Lua then/end keywords"
+        assert "gGetStartupScriptTable" in hook_src and "BattleEngine" in hook_src
+
+        st_off = bt.remove_stage_hook(tmp)
+        assert st_off["enabled"] is False and not Path(st_on["hook_path"]).exists()
+
+    print(
+        f"[TEST 8] PASS - Vol. 2 BWA round-trip (synthetic + {real_checked} local profile), "
+        f"per-category/all-8 Platinum + backup restore, and LuaV stage hook verified."
+    )
+
+
 def main() -> int:
     assets = test_1_pak_and_dictionary()
     test_2_recognizer_benchmark(assets)
@@ -552,6 +640,7 @@ def main() -> int:
     test_5_windowed_dpi_and_real_screenshot(assets)
     test_6_arena_focus_fade_preservation(assets)
     test_7_vol2_wildcards_and_tiles(assets)
+    test_8_vol2_platinum_badge_trainer()
     print("ALL TESTS PASSED.")
     return 0
 

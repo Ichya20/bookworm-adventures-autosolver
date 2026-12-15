@@ -42,6 +42,13 @@ In Arena timed mode (Vol. 1 and Vol. 2), the game automatically pauses and fades
 
 For the fastest Arena loop, keep `Pin: On` and `Auto: On` enabled so each new board appears in the floating panel as soon as tiles land, or press `F9` directly in-game without switching windows.
 
+## Volume 2 Platinum badge trainer
+
+Open `Vol. 2 Platinum Badges` in the companion window to manage all 8 *Bookworm Adventures Volume 2* Adventure Replay badge categories (`Thesaurus`, `Gem`, `Beatdown`, `Sniper`, `Rainbow`, `Ninja`, `Bonus`, and `Alliterator`) either per category or all at once:
+
+- Toggle `Auto-Platinum After Stage: On` to install a lightweight PopCap script hook (`scripts\packs\zz_lex_badge_trainer.luc`) inside your Volume 2 directory. Clearing any battle stage in Adventure Replay automatically awards Platinum (`level 3`) with the in-game badge popup and saves it to your profile for every checked category. Turning the toggle off deletes the hook file cleanly.
+- Use the per-category `Plat` buttons, `Platinum Selected`, or `All 8 Platinum` to patch your Volume 2 `.bwa` save profile directly while the game is closed. A `.bwa.bak` backup is saved automatically on first edit and can be restored anytime with `Restore Backup`.
+
 ## Project structure
 
 | Path | Role |
@@ -51,10 +58,11 @@ For the fastest Arena loop, keep `Pin: On` and `Auto: On` enabled so each new bo
 | `autosolver/pak_assets.py` | Multi-edition XOR `0xF7` reader for Vol. 1/Vol. 2 `main.pak`, prefix decompressor for `data\compressed.txt`, 3-tier bitmask builder, and 27-glyph `CooperBlack24` extractor |
 | `autosolver/vision_win32.py` | Vol. 1/Vol. 2 window detector, DPI-aware Win32 capture (`PrintWindow` + `BitBlt`), golden-pillar grid locator, tile/gem/Vol. 2 recognizer, `Always-on-Top` docking, and `SendInput` auto-clicker |
 | `autosolver/solver.py` | Vectorized 3-mask NumPy word filter (including Rainbow `?` wildcards), PopCap heart damage calculator, and 3-gem Rainbow crafting detector |
-| `autosolver/app.py` | Local HTTP server (`127.0.0.1:8765`), automatic Vol. 1/Vol. 2 `main.pak` hot-switcher, focus-aware Arena watcher, global `F8`/`F9` hotkeys, and `--app-lifecycle` watchdog |
-| `autosolver/ui.html` | Compact single-column companion interface with Light/Dark themes, interactive tile editor modal (including Rainbow `?`, Cursed, Warped, Fire), and manual board input |
+| `autosolver/badge_trainer.py` | Byte-exact Vol. 2 `.bwa` profile parser/editor (with backup/restore) and PopCap `LuaV` stage Auto-Platinum hook generator |
+| `autosolver/app.py` | Local HTTP server (`127.0.0.1:8765`), automatic Vol. 1/Vol. 2 `main.pak` hot-switcher, focus-aware Arena watcher, `/api/badges` trainer endpoints, global `F8`/`F9` hotkeys, and `--app-lifecycle` watchdog |
+| `autosolver/ui.html` | Compact single-column companion interface with Light/Dark themes, interactive tile editor modal (including Rainbow `?`, Cursed, Warped, Fire), manual board input, and Vol. 2 Platinum Badges trainer panel |
 | `autosolver/launcher.cs` | C# source for `LexAutoSolver.exe` (recompilable with Windows `.NET Framework` `csc.exe /target:winexe`) |
-| `autosolver/self_test.py` | Automated 7-suite test harness covering `main.pak` loading, 208-tile glyph benchmark, solver ranking, HTTP endpoints, 125% DPI trimming, Arena fade preservation, and Vol. 2 wildcards |
+| `autosolver/self_test.py` | Automated 8-suite test harness covering `main.pak` loading, 208-tile glyph benchmark, solver ranking, HTTP endpoints, 125% DPI trimming, Arena fade preservation, Vol. 2 wildcards, and the Platinum badge trainer |
 
 ## Running tests
 
@@ -64,7 +72,7 @@ From your *Bookworm Adventures Deluxe* or *Bookworm Adventures Volume 2* directo
 py autosolver\self_test.py
 ```
 
-The suite checks `main.pak` decompression (167,624 words for Vol. 1 or 191,743 words for Vol. 2), 208/208 synthetic `CooperBlack24` glyph matches across 8 tile backgrounds, solver speed and gem priority, all local HTTP endpoints (including `/api/autowatch`), GUI subsystem verification on `LexAutoSolver.exe`, 125% DPI padding trimming, Arena focus-loss fade preservation, and Vol. 2 Rainbow (`?`) wildcard and special-tile handling.
+The suite checks `main.pak` decompression (167,624 words for Vol. 1 or 191,743 words for Vol. 2), 208/208 synthetic `CooperBlack24` glyph matches across 8 tile backgrounds, solver speed and gem priority, all local HTTP endpoints (including `/api/autowatch` and `/api/badges`), GUI subsystem verification on `LexAutoSolver.exe`, 125% DPI padding trimming, Arena focus-loss fade preservation, Vol. 2 Rainbow (`?`) wildcard and special-tile handling, and byte-exact `.bwa` + `LuaV` Platinum badge trainer round-trips.
 
 ## Disclaimer
 

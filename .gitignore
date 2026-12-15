@@ -10,6 +10,7 @@
 !autosolver/
 !autosolver/__init__.py
 !autosolver/app.py
+!autosolver/badge_trainer.py
 !autosolver/launcher.cs
 !autosolver/pak_assets.py
 !autosolver/self_test.py

@@ -584,6 +584,90 @@
       color: var(--ink-muted);
     }
 
+    .summary-meta {
+      margin-left: auto;
+      font-size: 0.76rem;
+      font-weight: 400;
+      color: var(--ink-muted);
+    }
+
+    .badge-help {
+      margin: 0;
+      font-size: 0.78rem;
+      color: var(--ink-muted);
+    }
+
+    .badge-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 6px;
+    }
+
+    .badge-card {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 4px;
+      padding: 4px 6px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: var(--bg);
+      min-width: 0;
+    }
+
+    .badge-card[data-level="3"] {
+      background: var(--brass-bg);
+      border-color: var(--brass);
+    }
+
+    .badge-check-label {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      flex: 1 1 auto;
+      min-height: 44px;
+    }
+
+    .badge-check-label input {
+      width: 16px;
+      height: 16px;
+      flex: 0 0 auto;
+      accent-color: var(--accent);
+    }
+
+    .badge-info {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+
+    .badge-name {
+      font-size: 0.8rem;
+      font-weight: 700;
+      color: var(--ink);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .badge-rank {
+      font-size: 0.7rem;
+      color: var(--ink-muted);
+    }
+
+    .badge-card[data-level="3"] .badge-rank {
+      color: var(--ink);
+      font-weight: 600;
+    }
+
+    .badge-mini-btn {
+      min-height: 44px;
+      padding: 4px 7px;
+      font-size: 0.74rem;
+      flex: 0 0 auto;
+    }
+
     dialog.tile-modal {
       border: 2px solid var(--border);
       border-radius: var(--radius-md);
@@ -621,7 +705,8 @@
     }
 
     @media (max-width: 379px) {
-      .board-list-split {
+      .board-list-split,
+      .badge-grid {
         grid-template-columns: 1fr;
       }
       .cmd-row {
@@ -689,6 +774,32 @@
           <ul id="wordList" class="word-list" hidden></ul>
         </div>
       </section>
+
+      <details id="badgeTrainerDetails" class="extra-tools">
+        <summary>Vol. 2 Platinum Badges <span id="badgeSummaryMeta" class="summary-meta">Replay Trainer</span></summary>
+        <div class="extra-body">
+          <div class="extra-row">
+            <button id="hookToggleBtn" type="button" class="btn btn-util btn-toggled" aria-pressed="false">Auto-Platinum After Stage: Off</button>
+            <button id="badgeRefreshBtn" type="button" class="btn btn-util">Refresh</button>
+          </div>
+          <p class="badge-help">When Auto-Platinum is On, clearing any stage in Vol. 2 awards Platinum in-game for the checked categories below.</p>
+
+          <div>
+            <label for="badgeProfileSelect" class="field-label">Vol. 2 Save Profile (.bwa)</label>
+            <select id="badgeProfileSelect" class="text-input"></select>
+          </div>
+
+          <div id="badgeCategoryGrid" class="badge-grid" aria-label="Vol. 2 Adventure Replay badge categories"></div>
+
+          <div class="extra-row">
+            <button id="badgeApplySelBtn" type="button" class="btn btn-util">Platinum Selected</button>
+            <button id="badgeApplyAllBtn" type="button" class="btn btn-util btn-primary">All 8 Platinum</button>
+            <button id="badgeRestoreBtn" type="button" class="btn btn-util" disabled>Restore Backup</button>
+          </div>
+
+          <div id="badgeTrainerMsg" class="notice-line" role="status" aria-live="polite" hidden></div>
+        </div>
+      </details>
 
       <details class="extra-tools">
         <summary>More Options (Reset, Manual, Preview)</summary>
@@ -848,7 +959,26 @@
         tileEditForm: document.getElementById("tileEditForm"),
         tileLetterInput: document.getElementById("tileLetterInput"),
         tileKindSelect: document.getElementById("tileKindSelect"),
-        tileCancelBtn: document.getElementById("tileCancelBtn")
+        tileCancelBtn: document.getElementById("tileCancelBtn"),
+        badgeTrainerDetails: document.getElementById("badgeTrainerDetails"),
+        badgeSummaryMeta: document.getElementById("badgeSummaryMeta"),
+        hookToggleBtn: document.getElementById("hookToggleBtn"),
+        badgeRefreshBtn: document.getElementById("badgeRefreshBtn"),
+        badgeProfileSelect: document.getElementById("badgeProfileSelect"),
+        badgeCategoryGrid: document.getElementById("badgeCategoryGrid"),
+        badgeApplySelBtn: document.getElementById("badgeApplySelBtn"),
+        badgeApplyAllBtn: document.getElementById("badgeApplyAllBtn"),
+        badgeRestoreBtn: document.getElementById("badgeRestoreBtn"),
+        badgeTrainerMsg: document.getElementById("badgeTrainerMsg")
+      };
+
+      const badgeState = {
+        categories: [],
+        profiles: [],
+        selectedProfilePath: "",
+        checkedCats: new Set(),
+        hookEnabled: false,
+        vol2Found: false
       };
 
       function applyTheme(theme) {
@@ -1331,8 +1461,217 @@
         } catch (_) {}
       }
 
+      function setBadgeMsg(msg) {
+        if (!msg) {
+          el.badgeTrainerMsg.hidden = true;
+          el.badgeTrainerMsg.textContent = "";
+          return;
+        }
+        el.badgeTrainerMsg.textContent = msg;
+        el.badgeTrainerMsg.hidden = false;
+      }
+
+      function currentBadgeProfile() {
+        return badgeState.profiles.find((p) => p.path === badgeState.selectedProfilePath) || badgeState.profiles[0] || null;
+      }
+
+      function renderBadgeTrainer() {
+        el.hookToggleBtn.disabled = !badgeState.vol2Found;
+        el.hookToggleBtn.setAttribute("aria-pressed", String(badgeState.hookEnabled));
+        el.hookToggleBtn.textContent = badgeState.hookEnabled
+          ? "Auto-Platinum After Stage: On"
+          : "Auto-Platinum After Stage: Off";
+
+        el.badgeProfileSelect.innerHTML = "";
+        if (!badgeState.profiles.length) {
+          const opt = document.createElement("option");
+          opt.value = "";
+          opt.textContent = "No Vol. 2 profile found (launch Vol. 2 once)";
+          el.badgeProfileSelect.appendChild(opt);
+          el.badgeProfileSelect.disabled = true;
+        } else {
+          el.badgeProfileSelect.disabled = false;
+          badgeState.profiles.forEach((p) => {
+            const opt = document.createElement("option");
+            opt.value = p.path;
+            opt.textContent = p.name + " (" + p.variant + ", " + p.platinum_count + "/8 Platinum)";
+            el.badgeProfileSelect.appendChild(opt);
+          });
+          const cur = currentBadgeProfile();
+          if (cur) {
+            badgeState.selectedProfilePath = cur.path;
+            el.badgeProfileSelect.value = cur.path;
+          }
+        }
+
+        const prof = currentBadgeProfile();
+        el.badgeSummaryMeta.textContent = prof
+          ? prof.platinum_count + "/8 Platinum" + (badgeState.hookEnabled ? " | Hook On" : "")
+          : (badgeState.hookEnabled ? "Hook On" : "Replay Trainer");
+
+        el.badgeApplySelBtn.disabled = !prof;
+        el.badgeApplyAllBtn.disabled = !prof;
+        el.badgeRestoreBtn.disabled = !(prof && prof.has_backup);
+
+        el.badgeCategoryGrid.innerHTML = "";
+        badgeState.categories.forEach((cat) => {
+          const info = prof && prof.badges && prof.badges[cat.id]
+            ? prof.badges[cat.id]
+            : { level: -1, level_name: "None" };
+
+          const card = document.createElement("div");
+          card.className = "badge-card";
+          card.dataset.level = String(info.level);
+          card.title = cat.name + ": " + cat.goal;
+
+          const lbl = document.createElement("label");
+          lbl.className = "badge-check-label";
+          const cb = document.createElement("input");
+          cb.type = "checkbox";
+          cb.checked = badgeState.checkedCats.has(cat.id);
+          cb.addEventListener("change", () => {
+            if (cb.checked) badgeState.checkedCats.add(cat.id);
+            else badgeState.checkedCats.delete(cat.id);
+            if (badgeState.hookEnabled && badgeState.checkedCats.size > 0) {
+              postBadgeAction({
+                action: "set_hook",
+                enabled: true,
+                categories: Array.from(badgeState.checkedCats)
+              });
+            }
+          });
+
+          const meta = document.createElement("span");
+          meta.className = "badge-info";
+          const nameSpan = document.createElement("span");
+          nameSpan.className = "badge-name";
+          nameSpan.textContent = cat.name;
+          const rankSpan = document.createElement("span");
+          rankSpan.className = "badge-rank";
+          rankSpan.textContent = info.level_name;
+          meta.appendChild(nameSpan);
+          meta.appendChild(rankSpan);
+
+          lbl.appendChild(cb);
+          lbl.appendChild(meta);
+
+          const platBtn = document.createElement("button");
+          platBtn.type = "button";
+          platBtn.className = "btn badge-mini-btn";
+          platBtn.textContent = info.level === 3 ? "Done" : "Plat";
+          platBtn.disabled = !prof || info.level === 3;
+          platBtn.setAttribute("aria-label", "Set " + cat.name + " badge to Platinum");
+          platBtn.addEventListener("click", () => {
+            if (!prof) return;
+            const lvls = {};
+            lvls[cat.id] = 3;
+            postBadgeAction({ action: "apply_profile", profile_path: prof.path, levels: lvls });
+          });
+
+          card.appendChild(lbl);
+          card.appendChild(platBtn);
+          el.badgeCategoryGrid.appendChild(card);
+        });
+      }
+
+      function applyBadgeState(data) {
+        if (Array.isArray(data.categories)) {
+          badgeState.categories = data.categories;
+        }
+        if (Array.isArray(data.profiles)) {
+          badgeState.profiles = data.profiles;
+        }
+        badgeState.vol2Found = Boolean(data.vol2_found);
+        if (data.hook) {
+          badgeState.hookEnabled = Boolean(data.hook.enabled);
+          if (!badgeState.checkedCats.size && Array.isArray(data.hook.categories)) {
+            data.hook.categories.forEach((cid) => badgeState.checkedCats.add(cid));
+          }
+        }
+        if (!badgeState.checkedCats.size) {
+          badgeState.categories.forEach((c) => badgeState.checkedCats.add(c.id));
+        }
+        if (data.error) setBadgeMsg(data.error);
+        else if (data.message) setBadgeMsg(data.message);
+        renderBadgeTrainer();
+      }
+
+      async function loadBadgeState() {
+        try {
+          const resp = await fetch("/api/badges");
+          if (!resp.ok) return;
+          const data = await resp.json();
+          applyBadgeState(data);
+        } catch (_) {}
+      }
+
+      async function postBadgeAction(payload) {
+        try {
+          const resp = await fetch("/api/badges", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload)
+          });
+          const data = await resp.json();
+          applyBadgeState(data);
+        } catch (err) {
+          setBadgeMsg("Badge trainer request failed: " + err.message);
+        }
+      }
+
+      el.badgeProfileSelect.addEventListener("change", () => {
+        badgeState.selectedProfilePath = el.badgeProfileSelect.value;
+        renderBadgeTrainer();
+      });
+
+      el.badgeRefreshBtn.addEventListener("click", () => {
+        setBadgeMsg("");
+        loadBadgeState();
+      });
+
+      el.hookToggleBtn.addEventListener("click", () => {
+        const cats = Array.from(badgeState.checkedCats);
+        postBadgeAction({
+          action: "set_hook",
+          enabled: !badgeState.hookEnabled,
+          categories: cats.length ? cats : badgeState.categories.map((c) => c.id)
+        });
+      });
+
+      el.badgeApplySelBtn.addEventListener("click", () => {
+        const prof = currentBadgeProfile();
+        if (!prof) return;
+        const cats = Array.from(badgeState.checkedCats);
+        if (!cats.length) {
+          setBadgeMsg("Check at least one badge category first.");
+          return;
+        }
+        const lvls = {};
+        cats.forEach((cid) => { lvls[cid] = 3; });
+        postBadgeAction({ action: "apply_profile", profile_path: prof.path, levels: lvls });
+      });
+
+      el.badgeApplyAllBtn.addEventListener("click", () => {
+        const prof = currentBadgeProfile();
+        if (!prof) return;
+        const lvls = {};
+        badgeState.categories.forEach((c) => { lvls[c.id] = 3; });
+        postBadgeAction({ action: "apply_profile", profile_path: prof.path, levels: lvls });
+      });
+
+      el.badgeRestoreBtn.addEventListener("click", () => {
+        const prof = currentBadgeProfile();
+        if (!prof) return;
+        postBadgeAction({ action: "restore_backup", profile_path: prof.path });
+      });
+
+      el.badgeTrainerDetails.addEventListener("toggle", () => {
+        if (el.badgeTrainerDetails.open) loadBadgeState();
+      });
+
       renderGrid();
       pollBackendState();
+      loadBadgeState();
       setInterval(pollBackendState, 400);
     })();
   </script>

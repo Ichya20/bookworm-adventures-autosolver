@@ -18,6 +18,16 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
+from badge_trainer import (
+    BADGE_CATEGORIES,
+    apply_profile_badges,
+    discover_vol2_profiles,
+    find_vol2_game_dir,
+    get_stage_hook_state,
+    install_stage_hook,
+    remove_stage_hook,
+    restore_profile_backup,
+)
 from pak_assets import GameAssets
 from solver import solve_board
 from vision_win32 import (
@@ -386,6 +396,104 @@ class SolverService:
                 "raw_word_count": self.assets.raw_word_count,
             }
 
+    def get_badge_trainer_state(self) -> dict[str, Any]:
+        win = find_game_window()
+        vol2_running = bool(win and win.get("edition") == "vol2")
+        vol2_dir = find_vol2_game_dir(win.get("exe_path", "") if win else "")
+        return {
+            "ok": True,
+            "categories": BADGE_CATEGORIES,
+            "profiles": discover_vol2_profiles(),
+            "vol2_found": vol2_dir is not None,
+            "vol2_running": vol2_running,
+            "hook": get_stage_hook_state(vol2_dir),
+        }
+
+    def update_badge_trainer(self, body: dict[str, Any]) -> dict[str, Any]:
+        action = str(body.get("action", "")).strip()
+        win = find_game_window()
+        vol2_running = bool(win and win.get("edition") == "vol2")
+        vol2_dir = find_vol2_game_dir(win.get("exe_path", "") if win else "")
+
+        with self.lock:
+            if action == "set_hook":
+                if vol2_dir is None:
+                    return {
+                        **self.get_badge_trainer_state(),
+                        "ok": False,
+                        "error": "Bookworm Adventures Volume 2 folder not found.",
+                    }
+                enabled = bool(body.get("enabled", True))
+                cats = body.get("categories")
+                if enabled:
+                    hook_st = install_stage_hook(vol2_dir, cats if isinstance(cats, list) else None)
+                    msg = (
+                        f"Auto-Platinum stage hook enabled for {len(hook_st['categories'])} categories. "
+                        + (
+                            "Restart Vol. 2 once so it loads the new hook."
+                            if vol2_running
+                            else "Launch Vol. 2 and clear any stage in Adventure Replay."
+                        )
+                    )
+                else:
+                    remove_stage_hook(vol2_dir)
+                    msg = "Auto-Platinum stage hook disabled and removed."
+                return {**self.get_badge_trainer_state(), "ok": True, "message": msg}
+
+            if action in ("apply_profile", "restore_backup"):
+                req_path_raw = str(body.get("profile_path", "")).strip()
+                known = {Path(p["path"]).resolve(): p for p in discover_vol2_profiles()}
+                try:
+                    req_path = Path(req_path_raw).resolve()
+                except Exception:
+                    req_path = Path()
+                if req_path not in known:
+                    return {
+                        **self.get_badge_trainer_state(),
+                        "ok": False,
+                        "error": "Selected Vol. 2 save profile was not found.",
+                    }
+                try:
+                    if action == "restore_backup":
+                        prof = restore_profile_backup(req_path)
+                        msg = f"Restored backup for profile {prof['name']}."
+                    else:
+                        levels = body.get("levels")
+                        if not isinstance(levels, dict) or not levels:
+                            return {
+                                **self.get_badge_trainer_state(),
+                                "ok": False,
+                                "error": "No badge category updates specified.",
+                            }
+                        prof = apply_profile_badges(
+                            req_path,
+                            {str(k): int(v) for k, v in levels.items()},
+                            unlock_replay=bool(body.get("unlock_replay", True)),
+                        )
+                        note = ""
+                        if vol2_running:
+                            plat_cats = [str(k) for k, v in levels.items() if int(v) == 3]
+                            if vol2_dir is not None and plat_cats:
+                                install_stage_hook(vol2_dir, plat_cats)
+                            note = " Vol. 2 is open right now: restart it so the running process does not overwrite the save on exit."
+                        msg = (
+                            f"Updated {prof['name']}.bwa ({prof['platinum_count']}/8 Platinum; "
+                            f"backup saved).{note}"
+                        )
+                except Exception as exc:
+                    return {
+                        **self.get_badge_trainer_state(),
+                        "ok": False,
+                        "error": f"Failed to update profile: {exc}",
+                    }
+                return {**self.get_badge_trainer_state(), "ok": True, "message": msg}
+
+            return {
+                **self.get_badge_trainer_state(),
+                "ok": False,
+                "error": f"Unknown badge trainer action: {action}",
+            }
+
 
 def make_handler(service: SolverService, ui_html: bytes):
     class RequestHandler(BaseHTTPRequestHandler):
@@ -423,6 +531,10 @@ def make_handler(service: SolverService, ui_html: bytes):
                 qs = parse_qs(parsed.query)
                 since = int(qs.get("since", ["0"])[0])
                 self._send_json(service.get_state_snapshot(since))
+                return
+
+            if parsed.path == "/api/badges":
+                self._send_json(service.get_badge_trainer_state())
                 return
 
             self._send_json({"ok": False, "error": "Endpoint not found."}, HTTPStatus.NOT_FOUND)
@@ -473,6 +585,11 @@ def make_handler(service: SolverService, ui_html: bytes):
 
             if parsed.path == "/api/autowatch":
                 res = service.set_auto_watch(bool(body.get("auto_watch", True)))
+                self._send_json(res)
+                return
+
+            if parsed.path == "/api/badges":
+                res = service.update_badge_trainer(body)
                 self._send_json(res)
                 return
 
