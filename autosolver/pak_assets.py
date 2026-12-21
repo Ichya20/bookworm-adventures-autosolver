@@ -292,7 +292,7 @@ class GameAssets:
         ) = load_dictionary(pak_files[r"data\compressed.txt"])
         self.edition = (
             "vol2"
-            if (r"images\tiles\tile_rainbow.gif" in pak_files or self.raw_word_count >= 180000)
+            if (r"images\tiles\tile_rainbow.gif" in pak_files or self.raw_word_count >= 185000)
             else "vol1"
         )
         self.glyphs = load_glyph_templates(pak_files)

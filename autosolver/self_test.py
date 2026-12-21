@@ -60,7 +60,7 @@ def test_1_pak_and_dictionary() -> GameAssets:
     assets = GameAssets()
     elapsed = time.perf_counter() - t0
     assert elapsed < 1.5, f"main.pak load took {elapsed:.3f}s (expected < 1.5s)"
-    assert assets.raw_word_count in (167624, 191743), (
+    assert assets.raw_word_count >= 167624, (
         f"Unexpected main.pak word count: {assets.raw_word_count}"
     )
     assert len(assets.glyphs) == 27 and "?" in assets.glyph_map, (
@@ -210,7 +210,7 @@ def test_4_http_api_and_ui() -> None:
         with urllib.request.urlopen(base + "/api/state?since=0", timeout=2.0) as resp:
             assert resp.status == 200
             st = json.loads(resp.read().decode("utf-8"))
-            assert st["raw_word_count"] in (167624, 191743)
+            assert st["raw_word_count"] >= 167624
             assert st["game_edition"] in ("vol1", "vol2")
             assert st["auto_watch"] is True
 
@@ -286,6 +286,22 @@ def test_4_http_api_and_ui() -> None:
             v1m = json.loads(resp.read().decode("utf-8"))
             assert v1m["ok"] is True and "hook" in v1m and "vol1_found" in v1m
 
+        with urllib.request.urlopen(base + "/api/dictionary", timeout=3.0) as resp:
+            assert resp.status == 200
+            dct = json.loads(resp.read().decode("utf-8"))
+            assert dct["ok"] is True and "editions" in dct
+
+        rep_req = urllib.request.Request(
+            base + "/api/repair_game",
+            data=b"{}",
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(rep_req, timeout=2.0) as resp:
+            assert resp.status == 200
+            rep = json.loads(resp.read().decode("utf-8"))
+            assert rep["ok"] is True and "message" in rep
+
         # Verify LexAutoSolver.exe exists and is compiled as IMAGE_SUBSYSTEM_WINDOWS_GUI (2).
         exe_path = HERE.parent / "LexAutoSolver.exe"
         assert exe_path.is_file(), f"Missing {exe_path}"
@@ -316,6 +332,7 @@ def test_4_http_api_and_ui() -> None:
             "ui.html",
             "app.py",
             "badge_trainer.py",
+            "custom_dictionary.py",
             "vol1_rainbow_mod.py",
             "pak_assets.py",
             "solver.py",
@@ -776,6 +793,10 @@ def test_9_vol1_rainbow_wildcard_mod(assets: GameAssets) -> None:
         assert "ORIGINAL_LETTER_BONUSES" not in hook_src and "ORIGINAL_GEM_BONUS_PCT" not in hook_src, (
             "Do not mutate setprot-locked ORIGINAL_* tables"
         )
+        assert ":GetWidth(" not in hook_src and ":GetCelWidth()" in hook_src, (
+            "Vol. 1 Image Lua binding exposes GetCelWidth(), not GetWidth()"
+        )
+        assert "pcall(" in hook_src, "Vol. 1 Rainbow hook must guard runtime callbacks with pcall"
 
         depth = 0
         for line_no, raw_line in enumerate(hook_src.splitlines(), 1):
@@ -895,6 +916,92 @@ def test_9_vol1_rainbow_wildcard_mod(assets: GameAssets) -> None:
     )
 
 
+def test_10_custom_dictionary(assets: GameAssets) -> None:
+    import tempfile
+
+    import custom_dictionary as cd
+
+    # 1. Verify word and phrase normalization rules (3-16 A-Z letters, Q=QU, phrase splitting + joining).
+    ok_words, skipped = cd.normalize_custom_inputs(
+        "terima kasih, minecraft, qat, hi, abcdefghijklmnopq, aku cinta kamu"
+    )
+    assert "terima" in ok_words and "kasih" in ok_words and "terimakasih" in ok_words
+    assert "minecraft" in ok_words and "akucintakamu" in ok_words
+    assert "qat" not in ok_words and "hi" not in ok_words and "abcdefghijklmnopq" not in ok_words
+    assert len(skipped) >= 3, f"Expected invalid tokens in skipped: {skipped}"
+
+    # 2. Verify byte-exact prefix encoder/decoder round-trip on the active game's dictionary.
+    _, active_entries = cd.read_pak_archive(assets.pak_path)
+    orig_dict_b = next(payload for _, name, payload, _ in active_entries if name == cd.DICT_ENTRY_NAME)
+    decoded = cd.decode_compressed_words(orig_dict_b)
+    assert cd.encode_compressed_words(decoded) == orig_dict_b, "compressed.txt round-trip mismatch"
+
+    # 3. Verify synthetic Vol. 1 and Vol. 2 (with compressed_attribs.dat) patch, solve, and byte-exact restore.
+    with tempfile.TemporaryDirectory() as tmpdir:
+        base_words = ["aah", "aahed", "queen", "quartz"]
+        base_dict_b = cd.encode_compressed_words(base_words)
+        base_attribs_b = b"".join(struct.pack("<I", i + 1) for i in range(len(base_words)))
+        ft = b"\x00" * 8
+        required_keep = {
+            name: payload
+            for _, name, payload, _ in active_entries
+            if name != cd.DICT_ENTRY_NAME and name != cd.ATTRIBS_ENTRY_NAME
+        }
+
+        for edition, with_attribs in (("vol1", False), ("vol2", True)):
+            gdir = Path(tmpdir) / edition
+            gdir.mkdir(parents=True, exist_ok=True)
+            entries: list[tuple[int, str, bytes, bytes]] = [(0, cd.DICT_ENTRY_NAME, base_dict_b, ft)]
+            if with_attribs:
+                entries.append((0, cd.ATTRIBS_ENTRY_NAME, base_attribs_b, ft))
+            for name, payload in required_keep.items():
+                if name.startswith(("fonts\\", "images\\")):
+                    entries.append((0, name, payload, ft))
+            pak_p = gdir / "main.pak"
+            cd.write_pak_archive(pak_p, 0x80, entries)
+            orig_pak_bytes = pak_p.read_bytes()
+
+            res = cd.add_custom_words_to_game(
+                gdir,
+                words_input="terima kasih, minecraft",
+                include_defaults=False,
+                edition=edition,
+            )
+            assert res["has_backup"] is True
+            assert res["custom_count"] == 4
+            assert res["total_word_count"] == len(base_words) + 4
+
+            if with_attribs:
+                _, patched_entries = cd.read_pak_archive(pak_p)
+                p_dict = next(p for _, n, p, _ in patched_entries if n == cd.DICT_ENTRY_NAME)
+                p_attr = next(p for _, n, p, _ in patched_entries if n == cd.ATTRIBS_ENTRY_NAME)
+                p_words = cd.decode_compressed_words(p_dict)
+                assert len(p_attr) == 4 * len(p_words), "Vol. 2 compressed_attribs.dat alignment mismatch"
+                # Original word 'queen' must retain its original uint32 attribute (3); custom 'minecraft' gets 0.
+                q_idx = p_words.index("queen")
+                m_idx = p_words.index("minecraft")
+                assert struct.unpack_from("<I", p_attr, 4 * q_idx)[0] == 3
+                assert struct.unpack_from("<I", p_attr, 4 * m_idx)[0] == 0
+
+            patched_assets = GameAssets(pak_p)
+            board = [
+                {"index": i, "row": i // 4, "col": i % 4, "letter": ch, "kind": "normal", "confidence": 1.0}
+                for i, ch in enumerate("TERIMAKASIHMCFTN")
+            ]
+            solved = solve_board(patched_assets, board, sort_by="longest", limit=20)
+            found_words = {w["word"] for w in solved["words"]}
+            assert "TERIMAKASIH" in found_words, f"Custom phrase TERIMAKASIH not solved: {found_words}"
+
+            restored = cd.restore_original_dictionary(gdir, edition=edition)
+            assert restored["custom_count"] == 0
+            assert pak_p.read_bytes() == orig_pak_bytes, f"{edition} restore did not match original bytes"
+
+    print(
+        f"[TEST 10] PASS - Custom dictionary normalization, byte-exact compressed.txt ({len(decoded)} words), "
+        f"Vol. 1/Vol. 2 main.pak patching + solve ('TERIMAKASIH') + exact backup restore verified."
+    )
+
+
 def main() -> int:
     assets = test_1_pak_and_dictionary()
     test_2_recognizer_benchmark(assets)
@@ -905,6 +1012,7 @@ def main() -> int:
     test_7_vol2_wildcards_and_tiles(assets)
     test_8_vol2_platinum_badge_trainer()
     test_9_vol1_rainbow_wildcard_mod(assets)
+    test_10_custom_dictionary(assets)
     print("ALL TESTS PASSED.")
     return 0
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import ctypes
 from ctypes import wintypes
+from pathlib import Path
 import time
 from typing import Any
 
@@ -26,7 +27,21 @@ kernel32 = ctypes.windll.kernel32
 
 ULONG_PTR = ctypes.c_uint64 if ctypes.sizeof(ctypes.c_void_p) == 8 else ctypes.c_uint32
 
+PROCESS_TERMINATE = 0x0001
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+TH32CS_SNAPPROCESS = 0x00000002
+INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+GAME_EXE_NAMES = (
+    "bookwormadventures.exe",
+    "popcapgame1.exe",
+    "bookwormadventuresvol2.exe",
+    "bookwormadventures2.exe",
+)
+LUA_HANG_MARKERS = (
+    "Program in waiting",
+    "Lua Exection Error",
+    "Execution Stopped",
+)
 SW_RESTORE = 9
 SRCCOPY = 0x00CC0020
 BI_RGB = 0
@@ -54,6 +69,25 @@ SWP_NOACTIVATE = 0x0010
 SWP_SHOWWINDOW = 0x0040
 SPI_GETWORKAREA = 0x0030
 LOGPIXELSX = 88
+
+
+class FILETIME(ctypes.Structure):
+    _fields_ = [("dwLowDateTime", wintypes.DWORD), ("dwHighDateTime", wintypes.DWORD)]
+
+
+class PROCESSENTRY32W(ctypes.Structure):
+    _fields_ = [
+        ("dwSize", wintypes.DWORD),
+        ("cntUsage", wintypes.DWORD),
+        ("th32ProcessID", wintypes.DWORD),
+        ("th32DefaultHeapID", ULONG_PTR),
+        ("th32ModuleID", wintypes.DWORD),
+        ("cntThreads", wintypes.DWORD),
+        ("th32ParentProcessID", wintypes.DWORD),
+        ("pcPriClassBase", wintypes.LONG),
+        ("dwFlags", wintypes.DWORD),
+        ("szExeFile", wintypes.WCHAR * 260),
+    ]
 
 
 class POINT(ctypes.Structure):
@@ -218,6 +252,24 @@ gdi32.GetDeviceCaps.restype = ctypes.c_int
 
 kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
 kernel32.OpenProcess.restype = wintypes.HANDLE
+kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+kernel32.TerminateProcess.restype = wintypes.BOOL
+kernel32.GetProcessTimes.argtypes = [
+    wintypes.HANDLE,
+    ctypes.POINTER(FILETIME),
+    ctypes.POINTER(FILETIME),
+    ctypes.POINTER(FILETIME),
+    ctypes.POINTER(FILETIME),
+]
+kernel32.GetProcessTimes.restype = wintypes.BOOL
+kernel32.GetSystemTimeAsFileTime.argtypes = [ctypes.POINTER(FILETIME)]
+kernel32.GetSystemTimeAsFileTime.restype = None
+kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+kernel32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+kernel32.Process32FirstW.restype = wintypes.BOOL
+kernel32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+kernel32.Process32NextW.restype = wintypes.BOOL
 kernel32.QueryFullProcessImageNameW.argtypes = [
     wintypes.HANDLE,
     wintypes.DWORD,
@@ -231,6 +283,164 @@ kernel32.CloseHandle.restype = wintypes.BOOL
 
 def is_vk_pressed(vk_code: int) -> bool:
     return bool(user32.GetAsyncKeyState(vk_code) & 0x8000)
+
+
+def _filetime_to_u64(ft: FILETIME) -> int:
+    return (int(ft.dwHighDateTime) << 32) | int(ft.dwLowDateTime)
+
+
+def _query_pid_info(pid: int) -> tuple[str, float]:
+    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+    if not handle:
+        return "", 0.0
+    try:
+        exe_path = ""
+        buf = ctypes.create_unicode_buffer(512)
+        size = wintypes.DWORD(len(buf))
+        if kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+            exe_path = buf.value
+        age_s = 0.0
+        c_ft, e_ft, k_ft, u_ft = FILETIME(), FILETIME(), FILETIME(), FILETIME()
+        if kernel32.GetProcessTimes(
+            handle,
+            ctypes.byref(c_ft),
+            ctypes.byref(e_ft),
+            ctypes.byref(k_ft),
+            ctypes.byref(u_ft),
+        ):
+            now_ft = FILETIME()
+            kernel32.GetSystemTimeAsFileTime(ctypes.byref(now_ft))
+            delta_100ns = max(0, _filetime_to_u64(now_ft) - _filetime_to_u64(c_ft))
+            age_s = delta_100ns / 10_000_000.0
+        return exe_path, age_s
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _visible_window_pids() -> set[int]:
+    pids: set[int] = set()
+
+    def _cb(hwnd: int, _lparam: int) -> bool:
+        if not user32.IsWindowVisible(hwnd) and not user32.IsIconic(hwnd):
+            return True
+        pid = wintypes.DWORD(0)
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if pid.value:
+            pids.add(int(pid.value))
+        return True
+
+    user32.EnumWindows(WNDENUMPROC(_cb), 0)
+    return pids
+
+
+def list_running_game_processes() -> list[dict[str, Any]]:
+    snap = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+    if not snap or int(snap) == INVALID_HANDLE_VALUE:
+        return []
+    vis_pids = _visible_window_pids()
+    found: list[dict[str, Any]] = []
+    try:
+        entry = PROCESSENTRY32W()
+        entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+        if kernel32.Process32FirstW(snap, ctypes.byref(entry)):
+            while True:
+                name_l = entry.szExeFile.lower()
+                if name_l in GAME_EXE_NAMES:
+                    pid = int(entry.th32ProcessID)
+                    exe_path, age_s = _query_pid_info(pid)
+                    found.append(
+                        {
+                            "pid": pid,
+                            "name": entry.szExeFile,
+                            "exe_path": exe_path,
+                            "age_seconds": round(age_s, 2),
+                            "has_window": pid in vis_pids,
+                        }
+                    )
+                if not kernel32.Process32NextW(snap, ctypes.byref(entry)):
+                    break
+    finally:
+        kernel32.CloseHandle(snap)
+    return found
+
+
+def _lua_log_has_hang_marker(log_path: Path) -> bool:
+    if not log_path.is_file():
+        return False
+    try:
+        txt = log_path.read_text(encoding="latin1", errors="ignore")
+    except OSError:
+        return False
+    return any(marker in txt for marker in LUA_HANG_MARKERS)
+
+
+def cleanup_hung_game_processes(
+    extra_dirs: list[Path] | None = None,
+    min_headless_age_s: float = 10.0,
+) -> dict[str, Any]:
+    """Terminate headless hung Bookworm Adventures / popcapgame1 processes blocking launch."""
+    if find_game_window() is not None:
+        return {"cleaned": False, "killed_pids": [], "cleaned_logs": []}
+
+    procs = list_running_game_processes()
+    if any(p["has_window"] for p in procs):
+        return {"cleaned": False, "killed_pids": [], "cleaned_logs": []}
+
+    cand_dirs: set[Path] = set()
+    for d in extra_dirs or []:
+        if d is not None:
+            cand_dirs.add(Path(d))
+    for p in procs:
+        if p["exe_path"]:
+            try:
+                cand_dirs.add(Path(p["exe_path"]).resolve().parent)
+            except OSError:
+                pass
+
+    hang_dirs: set[Path] = set()
+    for d in cand_dirs:
+        if _lua_log_has_hang_marker(d / "lua.log"):
+            hang_dirs.add(d)
+
+    killed: list[int] = []
+    for p in procs:
+        p_dir = None
+        if p["exe_path"]:
+            try:
+                p_dir = Path(p["exe_path"]).resolve().parent
+            except OSError:
+                p_dir = None
+        should_kill = (p_dir in hang_dirs) or (float(p["age_seconds"]) >= float(min_headless_age_s))
+        if not should_kill:
+            continue
+        handle = kernel32.OpenProcess(PROCESS_TERMINATE, False, int(p["pid"]))
+        if not handle:
+            continue
+        try:
+            if kernel32.TerminateProcess(handle, 1):
+                killed.append(int(p["pid"]))
+        finally:
+            kernel32.CloseHandle(handle)
+
+    if killed:
+        time.sleep(0.25)
+
+    cleaned_logs: list[str] = []
+    if killed or not procs:
+        for d in hang_dirs:
+            lp = d / "lua.log"
+            try:
+                if lp.is_file():
+                    lp.unlink()
+                    cleaned_logs.append(str(lp))
+            except OSError:
+                pass
+
+    return {
+        "cleaned": bool(killed or cleaned_logs),
+        "killed_pids": killed,
+        "cleaned_logs": cleaned_logs,
+    }
 
 
 def _get_process_image_path(hwnd: int) -> str:

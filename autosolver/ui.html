@@ -597,6 +597,19 @@
       color: var(--ink-muted);
     }
 
+    .dict-words-box {
+      font-size: 0.78rem;
+      line-height: 1.45;
+      padding: 6px 8px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: var(--bg);
+      color: var(--ink-muted);
+      max-height: 84px;
+      overflow-y: auto;
+      word-break: break-word;
+    }
+
     .badge-grid {
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -790,6 +803,37 @@
         </div>
       </details>
 
+      <details id="dictDetails" class="extra-tools">
+        <summary>Custom Dictionary Words <span id="dictSummaryMeta" class="summary-meta">Checking...</span></summary>
+        <div class="extra-body">
+          <div>
+            <label for="dictEditionSelect" class="field-label">Target Game Dictionary</label>
+            <select id="dictEditionSelect" class="text-input"></select>
+          </div>
+          <form id="dictAddForm">
+            <label for="dictWordsInput" class="field-label">Add words or short phrases (3-16 letters, Q = Qu)</label>
+            <div class="extra-row">
+              <input
+                id="dictWordsInput"
+                type="text"
+                class="text-input"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="Example: mantap, terima kasih, minecraft"
+              >
+              <button id="dictAddBtn" type="submit" class="btn btn-util btn-primary">Add to Dictionary</button>
+            </div>
+          </form>
+          <div class="extra-row">
+            <button id="dictDefaultsBtn" type="button" class="btn btn-util">Add Starter Pack</button>
+            <button id="dictRestoreBtn" type="button" class="btn btn-util" disabled>Restore Original</button>
+          </div>
+          <p class="badge-help">Phrases automatically add both individual words and the joined word (up to 16 letters). Close the game before editing main.pak, then launch normally.</p>
+          <div id="dictWordsBox" class="dict-words-box">Loading dictionary status...</div>
+          <div id="dictMsg" class="notice-line" role="status" aria-live="polite" hidden></div>
+        </div>
+      </details>
+
       <details id="badgeTrainerDetails" class="extra-tools">
         <summary>Vol. 2 Platinum Badges <span id="badgeSummaryMeta" class="summary-meta">Replay Trainer</span></summary>
         <div class="extra-body">
@@ -821,6 +865,9 @@
         <div class="extra-body">
           <div class="extra-row">
             <button id="resetCaptureBtn" type="button" class="btn btn-util">Reset Selection &amp; Capture</button>
+            <button id="repairGameBtn" type="button" class="btn btn-util">Repair Stuck Game</button>
+          </div>
+          <div class="extra-row">
             <label for="avoidPlaguedInput" class="checkbox-label">
               <input id="avoidPlaguedInput" type="checkbox">
               <span>Avoid plagued &amp; cursed tiles</span>
@@ -964,6 +1011,7 @@
         emptyListMsg: document.getElementById("emptyListMsg"),
         wordList: document.getElementById("wordList"),
         resetCaptureBtn: document.getElementById("resetCaptureBtn"),
+        repairGameBtn: document.getElementById("repairGameBtn"),
         avoidPlaguedInput: document.getElementById("avoidPlaguedInput"),
         manualForm: document.getElementById("manualForm"),
         manualGridInput: document.getElementById("manualGridInput"),
@@ -990,7 +1038,23 @@
         vol1HookToggleBtn: document.getElementById("vol1HookToggleBtn"),
         vol1ModeNormalBtn: document.getElementById("vol1ModeNormalBtn"),
         vol1ModeAlwaysBtn: document.getElementById("vol1ModeAlwaysBtn"),
-        vol1ModMsg: document.getElementById("vol1ModMsg")
+        vol1ModMsg: document.getElementById("vol1ModMsg"),
+        dictDetails: document.getElementById("dictDetails"),
+        dictSummaryMeta: document.getElementById("dictSummaryMeta"),
+        dictEditionSelect: document.getElementById("dictEditionSelect"),
+        dictAddForm: document.getElementById("dictAddForm"),
+        dictWordsInput: document.getElementById("dictWordsInput"),
+        dictAddBtn: document.getElementById("dictAddBtn"),
+        dictDefaultsBtn: document.getElementById("dictDefaultsBtn"),
+        dictRestoreBtn: document.getElementById("dictRestoreBtn"),
+        dictWordsBox: document.getElementById("dictWordsBox"),
+        dictMsg: document.getElementById("dictMsg")
+      };
+
+      const dictState = {
+        selectedEdition: "vol1",
+        editions: { vol1: null, vol2: null },
+        busy: false
       };
 
       const vol1ModState = {
@@ -1423,6 +1487,24 @@
 
       el.captureBtn.addEventListener("click", () => requestCapture(false, false));
       el.resetCaptureBtn.addEventListener("click", () => requestCapture(true, false));
+      el.repairGameBtn.addEventListener("click", async () => {
+        el.repairGameBtn.disabled = true;
+        el.repairGameBtn.textContent = "Checking...";
+        try {
+          const resp = await fetch("/api/repair_game", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({})
+          });
+          const data = await resp.json();
+          setNotice(data.message || data.error || "Repair check completed.");
+        } catch (err) {
+          setNotice("Repair check failed: " + err.message);
+        } finally {
+          el.repairGameBtn.disabled = false;
+          el.repairGameBtn.textContent = "Repair Stuck Game";
+        }
+      });
       el.spellBtn.addEventListener("click", () => actInGame(false));
       el.attackBtn.addEventListener("click", () => actInGame(true));
 
@@ -1796,10 +1878,160 @@
         if (el.vol1ModDetails.open) loadVol1ModState();
       });
 
+      function setDictMsg(msg) {
+        if (!msg) {
+          el.dictMsg.hidden = true;
+          el.dictMsg.textContent = "";
+          return;
+        }
+        el.dictMsg.textContent = msg;
+        el.dictMsg.hidden = false;
+      }
+
+      function renderDictPanel() {
+        const eds = dictState.editions || {};
+        const available = [];
+        if (eds.vol1 && eds.vol1.found) available.push({ id: "vol1", label: "Vol. 1 Deluxe", info: eds.vol1 });
+        if (eds.vol2 && eds.vol2.found) available.push({ id: "vol2", label: "Vol. 2", info: eds.vol2 });
+
+        el.dictEditionSelect.innerHTML = "";
+        if (!available.length) {
+          const opt = document.createElement("option");
+          opt.value = "";
+          opt.textContent = "No game main.pak found";
+          el.dictEditionSelect.appendChild(opt);
+          el.dictEditionSelect.disabled = true;
+          el.dictAddBtn.disabled = true;
+          el.dictDefaultsBtn.disabled = true;
+          el.dictRestoreBtn.disabled = true;
+          el.dictSummaryMeta.textContent = "Not Found";
+          el.dictWordsBox.textContent = "Place Lex Auto-Solver next to main.pak to manage custom words.";
+          return;
+        }
+
+        if (!available.some((x) => x.id === dictState.selectedEdition)) {
+          dictState.selectedEdition = available[0].id;
+        }
+        available.forEach((item) => {
+          const opt = document.createElement("option");
+          opt.value = item.id;
+          opt.textContent =
+            item.label +
+            " (" +
+            Number(item.info.total_word_count || 0).toLocaleString("en-US") +
+            " words, +" +
+            Number(item.info.custom_count || 0) +
+            " custom)";
+          el.dictEditionSelect.appendChild(opt);
+        });
+        el.dictEditionSelect.disabled = dictState.busy;
+        el.dictEditionSelect.value = dictState.selectedEdition;
+
+        const cur = eds[dictState.selectedEdition];
+        const customWords = (cur && Array.isArray(cur.custom_words)) ? cur.custom_words : [];
+        const customCnt = customWords.length;
+        el.dictSummaryMeta.textContent = customCnt > 0 ? "+" + customCnt + " words" : "Original";
+        el.dictAddBtn.disabled = dictState.busy;
+        el.dictDefaultsBtn.disabled = dictState.busy;
+        el.dictRestoreBtn.disabled = dictState.busy || !(cur && cur.has_backup && customCnt > 0);
+
+        if (customCnt > 0) {
+          el.dictWordsBox.textContent =
+            "Active custom words (" + customCnt + "): " + customWords.map((w) => w.toUpperCase()).join(", ");
+        } else {
+          el.dictWordsBox.textContent =
+            "Original PopCap dictionary active (" +
+            Number((cur && cur.total_word_count) || 0).toLocaleString("en-US") +
+            " words). Add words above or click Add Starter Pack.";
+        }
+      }
+
+      function applyDictState(data) {
+        if (data.editions) {
+          dictState.editions = data.editions;
+        }
+        if (data.active_edition && !dictState.editions[dictState.selectedEdition]) {
+          dictState.selectedEdition = data.active_edition;
+        }
+        if (data.error) setDictMsg(data.error);
+        else if (data.message) setDictMsg(data.message);
+        renderDictPanel();
+      }
+
+      async function loadDictState() {
+        try {
+          const resp = await fetch("/api/dictionary");
+          if (!resp.ok) return;
+          const data = await resp.json();
+          applyDictState(data);
+        } catch (_) {}
+      }
+
+      async function postDictAction(payload) {
+        dictState.busy = true;
+        renderDictPanel();
+        setDictMsg("Updating main.pak dictionary...");
+        try {
+          const resp = await fetch("/api/dictionary", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload)
+          });
+          const data = await resp.json();
+          dictState.busy = false;
+          applyDictState(data);
+          pollBackendState();
+        } catch (err) {
+          dictState.busy = false;
+          renderDictPanel();
+          setDictMsg("Dictionary update failed: " + err.message);
+        }
+      }
+
+      el.dictEditionSelect.addEventListener("change", () => {
+        dictState.selectedEdition = el.dictEditionSelect.value;
+        renderDictPanel();
+      });
+
+      el.dictAddForm.addEventListener("submit", (ev) => {
+        ev.preventDefault();
+        const raw = el.dictWordsInput.value.trim();
+        if (!raw) {
+          setDictMsg("Enter at least one word or short phrase (3-16 letters).");
+          return;
+        }
+        postDictAction({
+          action: "add_words",
+          edition: dictState.selectedEdition,
+          words: raw
+        }).then(() => {
+          el.dictWordsInput.value = "";
+        });
+      });
+
+      el.dictDefaultsBtn.addEventListener("click", () => {
+        postDictAction({
+          action: "install_defaults",
+          edition: dictState.selectedEdition
+        });
+      });
+
+      el.dictRestoreBtn.addEventListener("click", () => {
+        postDictAction({
+          action: "restore_backup",
+          edition: dictState.selectedEdition
+        });
+      });
+
+      el.dictDetails.addEventListener("toggle", () => {
+        if (el.dictDetails.open) loadDictState();
+      });
+
       renderGrid();
       pollBackendState();
       loadBadgeState();
       loadVol1ModState();
+      loadDictState();
       setInterval(pollBackendState, 400);
     })();
   </script>

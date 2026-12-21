@@ -28,6 +28,11 @@ from badge_trainer import (
     remove_stage_hook,
     restore_profile_backup,
 )
+from custom_dictionary import (
+    add_custom_words_to_game,
+    get_dictionary_state,
+    restore_original_dictionary,
+)
 from pak_assets import GameAssets
 from solver import solve_board
 from vol1_rainbow_mod import (
@@ -43,12 +48,14 @@ from vision_win32 import (
     analyze_grid_from_canvas,
     capture_arena_burst,
     capture_game_canvas,
+    cleanup_hung_game_processes,
     click_word_in_game,
     dock_and_pin_solver_window,
     find_game_window,
     find_solver_window,
     is_vk_pressed,
     is_window_foreground,
+    list_running_game_processes,
 )
 
 
@@ -113,6 +120,13 @@ class SolverService:
 
             win = find_game_window()
             if win is None:
+                game_dirs = [d for d in (find_vol1_game_dir(), find_vol2_game_dir()) if d is not None]
+                cleaned = cleanup_hung_game_processes(extra_dirs=game_dirs, min_headless_age_s=10.0)
+                err_msg = (
+                    "Cleared a stuck background game process. Open Bookworm Adventures now, then click Capture."
+                    if cleaned.get("cleaned")
+                    else "Bookworm Adventures (Vol. 1 or Vol. 2) window not found. Open the game first, or use manual input under More Options."
+                )
                 payload = {
                     "ok": False,
                     "game_found": False,
@@ -122,7 +136,7 @@ class SolverService:
                     "pinned": self.pinned,
                     "auto_watch": self.auto_watch,
                     "raw_word_count": self.assets.raw_word_count,
-                    "error": "Bookworm Adventures (Vol. 1 or Vol. 2) window not found. Open the game first, or use manual input under More Options.",
+                    "error": err_msg,
                     "state_version": self.state_version + 1,
                 }
                 self.state_version += 1
@@ -561,6 +575,148 @@ class SolverService:
                 )
             return {**self.get_vol1_mod_state(), "ok": True, "message": msg}
 
+    def _reload_assets_for_pak(self, pak_path: Path) -> None:
+        rp = pak_path.resolve()
+        if not rp.is_file():
+            return
+        loaded = GameAssets(rp)
+        self._assets_by_pak[rp] = loaded
+        if self.assets.pak_path.resolve() == rp:
+            self.assets = loaded
+            self.last_board_sig = ""
+            self.state_version += 1
+
+    def _is_edition_process_running(self, edition: str, target_dir: Path) -> bool:
+        try:
+            target_resolved = target_dir.resolve()
+        except OSError:
+            target_resolved = target_dir
+        vol1_names = ("bookwormadventures.exe", "popcapgame1.exe")
+        vol2_names = ("bookwormadventuresvol2.exe", "bookwormadventures2.exe")
+        want_names = vol2_names if edition == "vol2" else vol1_names
+        for proc in list_running_game_processes():
+            exe_p = str(proc.get("exe_path") or "").strip()
+            if exe_p:
+                try:
+                    if Path(exe_p).resolve().parent == target_resolved:
+                        return True
+                except OSError:
+                    pass
+            elif str(proc.get("name", "")).lower() in want_names:
+                return True
+        return False
+
+    def repair_stuck_game(self) -> dict[str, Any]:
+        with self.lock:
+            if find_game_window() is not None:
+                return {
+                    "ok": True,
+                    "cleaned": False,
+                    "message": "Game window is already open and responsive.",
+                }
+            game_dirs = [d for d in (find_vol1_game_dir(), find_vol2_game_dir()) if d is not None]
+            res = cleanup_hung_game_processes(extra_dirs=game_dirs, min_headless_age_s=0.5)
+            if res["cleaned"]:
+                pids = ", ".join(str(pid) for pid in res["killed_pids"])
+                detail = f" (PID {pids})" if pids else ""
+                return {
+                    "ok": True,
+                    **res,
+                    "message": f"Cleared stuck background game state{detail}. You can open Bookworm Adventures normally now.",
+                }
+            return {
+                "ok": True,
+                **res,
+                "message": "No stuck background game processes found.",
+            }
+
+    def get_custom_dictionary_state(self) -> dict[str, Any]:
+        win = find_game_window()
+        active_exe = win.get("exe_path", "") if win else ""
+        vol1_dir = find_vol1_game_dir(active_exe if (win and win.get("edition") == "vol1") else "")
+        vol2_dir = find_vol2_game_dir(active_exe if (win and win.get("edition") == "vol2") else "")
+        return {
+            "ok": True,
+            "active_edition": self.assets.edition,
+            "editions": {
+                "vol1": get_dictionary_state(vol1_dir, edition="vol1"),
+                "vol2": get_dictionary_state(vol2_dir, edition="vol2"),
+            },
+        }
+
+    def update_custom_dictionary(self, body: dict[str, Any]) -> dict[str, Any]:
+        action = str(body.get("action", "add_words")).strip()
+        edition = str(body.get("edition", self.assets.edition)).strip().lower()
+        if edition not in ("vol1", "vol2"):
+            edition = "vol1"
+
+        with self.lock:
+            vol1_dir = find_vol1_game_dir()
+            vol2_dir = find_vol2_game_dir()
+            target_dir = vol2_dir if edition == "vol2" else vol1_dir
+            if target_dir is None or not (target_dir / "main.pak").is_file():
+                return {
+                    **self.get_custom_dictionary_state(),
+                    "ok": False,
+                    "error": f"Could not find main.pak for {edition.upper()}.",
+                }
+
+            cleanup_hung_game_processes(extra_dirs=[target_dir], min_headless_age_s=10.0)
+            if self._is_edition_process_running(edition, target_dir):
+                label = "Bookworm Adventures Vol. 2" if edition == "vol2" else "Bookworm Adventures Deluxe (Vol. 1)"
+                return {
+                    **self.get_custom_dictionary_state(),
+                    "ok": False,
+                    "error": f"Close {label} before updating main.pak, then launch the game again to load the new words.",
+                }
+
+            try:
+                if action == "restore_backup":
+                    st = restore_original_dictionary(target_dir, edition=edition)
+                    self._reload_assets_for_pak(target_dir / "main.pak")
+                    msg = f"Restored original {edition.upper()} dictionary ({st['total_word_count']:,} words)."
+                elif action in ("add_words", "install_defaults"):
+                    include_defaults = action == "install_defaults"
+                    raw_words = body.get("words", "")
+                    if not include_defaults and not str(raw_words).strip():
+                        return {
+                            **self.get_custom_dictionary_state(),
+                            "ok": False,
+                            "error": "Enter at least one word or short phrase to add.",
+                        }
+                    res = add_custom_words_to_game(
+                        target_dir,
+                        words_input=raw_words,
+                        include_defaults=include_defaults,
+                        edition=edition,
+                    )
+                    self._reload_assets_for_pak(target_dir / "main.pak")
+                    added_n = len(res.get("added_now", []))
+                    already_n = len(res.get("already_present", []))
+                    skipped = res.get("skipped", [])
+                    parts = [
+                        f"Added {added_n} new words to {edition.upper()} ({res['total_word_count']:,} total words)."
+                    ]
+                    if already_n:
+                        parts.append(f"{already_n} already existed.")
+                    if skipped:
+                        parts.append(f"Skipped: {', '.join(skipped[:5])}.")
+                    msg = " ".join(parts)
+                else:
+                    return {
+                        **self.get_custom_dictionary_state(),
+                        "ok": False,
+                        "error": f"Unknown dictionary action: {action}",
+                    }
+            except Exception as exc:
+                return {
+                    **self.get_custom_dictionary_state(),
+                    "ok": False,
+                    "error": f"Failed to update dictionary: {exc}",
+                }
+
+            return {**self.get_custom_dictionary_state(), "ok": True, "message": msg}
+
 
 def make_handler(service: SolverService, ui_html: bytes):
     class RequestHandler(BaseHTTPRequestHandler):
@@ -606,6 +762,10 @@ def make_handler(service: SolverService, ui_html: bytes):
 
             if parsed.path == "/api/vol1_mod":
                 self._send_json(service.get_vol1_mod_state())
+                return
+
+            if parsed.path == "/api/dictionary":
+                self._send_json(service.get_custom_dictionary_state())
                 return
 
             self._send_json({"ok": False, "error": "Endpoint not found."}, HTTPStatus.NOT_FOUND)
@@ -666,6 +826,16 @@ def make_handler(service: SolverService, ui_html: bytes):
 
             if parsed.path == "/api/vol1_mod":
                 res = service.update_vol1_mod(body)
+                self._send_json(res)
+                return
+
+            if parsed.path == "/api/dictionary":
+                res = service.update_custom_dictionary(body)
+                self._send_json(res)
+                return
+
+            if parsed.path == "/api/repair_game":
+                res = service.repair_stuck_game()
                 self._send_json(res)
                 return
 
@@ -803,6 +973,9 @@ def main(argv: list[str] | None = None) -> int:
         help="Shut down server automatically after UI window closes",
     )
     args = parser.parse_args(argv)
+
+    startup_dirs = [d for d in (find_vol1_game_dir(), find_vol2_game_dir()) if d is not None]
+    cleanup_hung_game_processes(extra_dirs=startup_dirs, min_headless_age_s=10.0)
 
     assets = GameAssets()
     ui_html = (HERE / "ui.html").read_bytes()
