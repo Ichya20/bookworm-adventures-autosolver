@@ -640,6 +640,9 @@ def test_8_vol2_platinum_badge_trainer() -> None:
         assert ", 1, true)" not in hook_src, (
             "JeffLua string.find is 0-indexed and must not start at index 1"
         )
+        assert "return __LexCall" not in hook_src and "= __LexCall" not in hook_src and "return r;" not in hook_src, (
+            "Void C++ LuaClass callbacks must not capture or return nil (causes Invalid return type in LuaClassRet)"
+        )
         # Every function/def declaration must be at brace depth 0 (JeffLua forbids non-local nested functions).
         depth = 0
         for line_no, raw_line in enumerate(hook_src.splitlines(), 1):
@@ -767,6 +770,12 @@ def test_9_vol1_rainbow_wildcard_mod(assets: GameAssets) -> None:
         )
         assert "#" not in hook_src, "JeffLua must not use Lua # length operator"
         assert ", 1, true)" not in hook_src, "JeffLua string.find is 0-indexed"
+        assert "return __LexV1Call" not in hook_src and "= __LexV1Call" not in hook_src and "return r;" not in hook_src, (
+            "Void C++ LuaClass callbacks must not capture or return nil (causes Invalid return type in LuaClassRet)"
+        )
+        assert "ORIGINAL_LETTER_BONUSES" not in hook_src and "ORIGINAL_GEM_BONUS_PCT" not in hook_src, (
+            "Do not mutate setprot-locked ORIGINAL_* tables"
+        )
 
         depth = 0
         for line_no, raw_line in enumerate(hook_src.splitlines(), 1):
@@ -784,14 +793,53 @@ def test_9_vol1_rainbow_wildcard_mod(assets: GameAssets) -> None:
                         depth -= 1
         assert depth == 0, f"Unbalanced braces in Vol. 1 Rainbow hook (final depth={depth})"
 
+        # Enforce pure void returns (no `return <expr>;`) inside all C++ callback wrappers and __LexV1Call* helpers.
+        cur_fn = ""
+        fn_depth = 0
+        for line_no, raw_line in enumerate(hook_src.splitlines(), 1):
+            stripped = raw_line.strip()
+            if stripped.startswith("function "):
+                cur_fn = stripped
+                fn_depth = 0
+            in_str = False
+            for ch in raw_line:
+                if ch == '"':
+                    in_str = not in_str
+                elif not in_str:
+                    if ch == "{":
+                        fn_depth += 1
+                    elif ch == "}":
+                        fn_depth -= 1
+            if cur_fn.startswith(
+                (
+                    "function __LexV1Call",
+                    "function __gLexV1TileM:",
+                    "function __gLexV1TEM:",
+                    "function __gLexV1BEM:",
+                )
+            ):
+                if re.match(r"^return\s+\S", stripped):
+                    raise AssertionError(
+                        f"Non-void return inside void callback {cur_fn} at line {line_no}: {stripped}"
+                    )
+            if fn_depth == 0 and "}" in stripped:
+                cur_fn = ""
+
         for required_tok in (
             "gGetStartupScriptTable",
             'LETTER_BONUSES["?"] = 0',
             'GEM_BONUS_PCT["rainbow"] = 0.25',
-            'GEM_ALCHEMY_VALUES["rainbow"] = hi',
+            "common.Append(GEM_ALCHEMY_VALUES, {rainbow = 4})",
             "function RainbowTile:new(...)",
             "function RainbowTile:Init(argTable)",
             "function RainbowTile:SaveData()",
+            "function RainbowTile:SetupArrowHint(x, y, from_callback)",
+            "gCountGemTiles = false",
+            "function __LexV1BoardReadyToSpawn()",
+            "gBoard:GridGetTile(",
+            "function __gLexV1TEM:RestoreGridState()",
+            "function __gLexV1TEM:AwardMiniGameGems()",
+            "function __gLexV1TEM:Update()",
             "function __gLexV1TEM:ValidWordSpelled(is_valid, num_tiles, ...)",
             "gBoard:ValidateWord(",
             "gBoard:CheckIfWordStillValid()",
