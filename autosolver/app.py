@@ -30,6 +30,13 @@ from badge_trainer import (
 )
 from pak_assets import GameAssets
 from solver import solve_board
+from vol1_rainbow_mod import (
+    VALID_SPAWN_MODES,
+    find_vol1_game_dir,
+    get_vol1_rainbow_state,
+    install_vol1_rainbow_hook,
+    remove_vol1_rainbow_hook,
+)
 from vision_win32 import (
     VK_F8,
     VK_F9,
@@ -497,6 +504,63 @@ class SolverService:
                 "error": f"Unknown badge trainer action: {action}",
             }
 
+    def get_vol1_mod_state(self) -> dict[str, Any]:
+        win = find_game_window()
+        vol1_running = bool(win and win.get("edition") == "vol1")
+        vol1_dir = find_vol1_game_dir(win.get("exe_path", "") if win else "")
+        return {
+            "ok": True,
+            "vol1_found": vol1_dir is not None,
+            "vol1_running": vol1_running,
+            "hook": get_vol1_rainbow_state(vol1_dir),
+        }
+
+    def update_vol1_mod(self, body: dict[str, Any]) -> dict[str, Any]:
+        action = str(body.get("action", "set_hook")).strip()
+        win = find_game_window()
+        vol1_running = bool(win and win.get("edition") == "vol1")
+        vol1_dir = find_vol1_game_dir(win.get("exe_path", "") if win else "")
+
+        with self.lock:
+            if action != "set_hook":
+                return {
+                    **self.get_vol1_mod_state(),
+                    "ok": False,
+                    "error": f"Unknown Vol. 1 mod action: {action}",
+                }
+            if vol1_dir is None:
+                return {
+                    **self.get_vol1_mod_state(),
+                    "ok": False,
+                    "error": "Bookworm Adventures Deluxe (Vol. 1) folder not found.",
+                }
+            enabled = bool(body.get("enabled", True))
+            mode = str(body.get("mode", "normal")).strip().lower()
+            if mode not in VALID_SPAWN_MODES:
+                mode = "normal"
+            was_enabled = get_vol1_rainbow_state(vol1_dir)["enabled"]
+            if enabled:
+                st = install_vol1_rainbow_hook(vol1_dir, mode=mode)
+                mode_label = "Every Turn" if st["mode"] == "always" else "Vol. 2 + Random"
+                if vol1_running and not was_enabled:
+                    hint = "Restart Vol. 1 once to load the hook."
+                elif vol1_running:
+                    hint = "Spawn rate updated live for your running Vol. 1 session."
+                else:
+                    hint = "Launch Vol. 1 and enter a battle to see Rainbow (?) tiles."
+                msg = f"Vol. 1 Rainbow Tiles (?) enabled ({mode_label}). {hint}"
+            else:
+                remove_vol1_rainbow_hook(vol1_dir)
+                msg = (
+                    "Vol. 1 Rainbow Tiles (?) disabled and removed. "
+                    + (
+                        "Spawning paused immediately; restart Vol. 1 to unload fully."
+                        if vol1_running
+                        else "Vol. 1 will run in standard mode on next launch."
+                    )
+                )
+            return {**self.get_vol1_mod_state(), "ok": True, "message": msg}
+
 
 def make_handler(service: SolverService, ui_html: bytes):
     class RequestHandler(BaseHTTPRequestHandler):
@@ -538,6 +602,10 @@ def make_handler(service: SolverService, ui_html: bytes):
 
             if parsed.path == "/api/badges":
                 self._send_json(service.get_badge_trainer_state())
+                return
+
+            if parsed.path == "/api/vol1_mod":
+                self._send_json(service.get_vol1_mod_state())
                 return
 
             self._send_json({"ok": False, "error": "Endpoint not found."}, HTTPStatus.NOT_FOUND)
@@ -593,6 +661,11 @@ def make_handler(service: SolverService, ui_html: bytes):
 
             if parsed.path == "/api/badges":
                 res = service.update_badge_trainer(body)
+                self._send_json(res)
+                return
+
+            if parsed.path == "/api/vol1_mod":
+                res = service.update_vol1_mod(body)
                 self._send_json(res)
                 return
 

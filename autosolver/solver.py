@@ -207,6 +207,7 @@ def solve_board(
                     gem_mult += letter_gem_prefix[ch][have]
         if wild_needed:
             weight_sum += float(wild_needed)
+            gem_mult += 0.25 * float(wild_needed)
         if weight_sum <= 0.0:
             est_hearts = 0.0
             adj_len = 0

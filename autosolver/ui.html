@@ -775,6 +775,21 @@
         </div>
       </section>
 
+      <details id="vol1ModDetails" class="extra-tools">
+        <summary>Vol. 1 Rainbow Tiles (?) <span id="vol1ModSummaryMeta" class="summary-meta">Wildcard Mod</span></summary>
+        <div class="extra-body">
+          <div class="extra-row">
+            <button id="vol1HookToggleBtn" type="button" class="btn btn-util btn-toggled" aria-pressed="false">Rainbow Tiles (?): Off</button>
+            <div class="segmented" role="group" aria-label="Vol. 1 Rainbow spawn rate">
+              <button id="vol1ModeNormalBtn" type="button" aria-pressed="true">Vol. 2 + Random</button>
+              <button id="vol1ModeAlwaysBtn" type="button" aria-pressed="false">Every Turn</button>
+            </div>
+          </div>
+          <p class="badge-help">Brings Vol. 2 Rainbow (?) wildcard tiles (+25% gem bonus) into Bookworm Adventures Vol. 1. Matching 3+ Gem tiles crafts a ? tile, plus ? tiles spawn randomly during battle.</p>
+          <div id="vol1ModMsg" class="notice-line" role="status" aria-live="polite" hidden></div>
+        </div>
+      </details>
+
       <details id="badgeTrainerDetails" class="extra-tools">
         <summary>Vol. 2 Platinum Badges <span id="badgeSummaryMeta" class="summary-meta">Replay Trainer</span></summary>
         <div class="extra-body">
@@ -969,7 +984,19 @@
         badgeApplySelBtn: document.getElementById("badgeApplySelBtn"),
         badgeApplyAllBtn: document.getElementById("badgeApplyAllBtn"),
         badgeRestoreBtn: document.getElementById("badgeRestoreBtn"),
-        badgeTrainerMsg: document.getElementById("badgeTrainerMsg")
+        badgeTrainerMsg: document.getElementById("badgeTrainerMsg"),
+        vol1ModDetails: document.getElementById("vol1ModDetails"),
+        vol1ModSummaryMeta: document.getElementById("vol1ModSummaryMeta"),
+        vol1HookToggleBtn: document.getElementById("vol1HookToggleBtn"),
+        vol1ModeNormalBtn: document.getElementById("vol1ModeNormalBtn"),
+        vol1ModeAlwaysBtn: document.getElementById("vol1ModeAlwaysBtn"),
+        vol1ModMsg: document.getElementById("vol1ModMsg")
+      };
+
+      const vol1ModState = {
+        vol1Found: false,
+        enabled: false,
+        mode: "normal"
       };
 
       const badgeState = {
@@ -1673,9 +1700,106 @@
         if (el.badgeTrainerDetails.open) loadBadgeState();
       });
 
+      function setVol1ModMsg(msg) {
+        if (!msg) {
+          el.vol1ModMsg.hidden = true;
+          el.vol1ModMsg.textContent = "";
+          return;
+        }
+        el.vol1ModMsg.textContent = msg;
+        el.vol1ModMsg.hidden = false;
+      }
+
+      function renderVol1Mod() {
+        const hasDir = vol1ModState.vol1Found;
+        el.vol1HookToggleBtn.disabled = !hasDir;
+        el.vol1ModeNormalBtn.disabled = !hasDir;
+        el.vol1ModeAlwaysBtn.disabled = !hasDir;
+        el.vol1HookToggleBtn.setAttribute("aria-pressed", String(vol1ModState.enabled));
+        el.vol1HookToggleBtn.textContent = vol1ModState.enabled
+          ? "Rainbow Tiles (?): On"
+          : "Rainbow Tiles (?): Off";
+        el.vol1ModeNormalBtn.setAttribute("aria-pressed", String(vol1ModState.mode === "normal"));
+        el.vol1ModeAlwaysBtn.setAttribute("aria-pressed", String(vol1ModState.mode === "always"));
+        if (!hasDir) {
+          el.vol1ModSummaryMeta.textContent = "Vol. 1 Not Found";
+        } else if (vol1ModState.enabled) {
+          el.vol1ModSummaryMeta.textContent = vol1ModState.mode === "always"
+            ? "On | Every Turn"
+            : "On | Random";
+        } else {
+          el.vol1ModSummaryMeta.textContent = "Off";
+        }
+      }
+
+      function applyVol1ModState(data) {
+        vol1ModState.vol1Found = Boolean(data.vol1_found);
+        if (data.hook) {
+          vol1ModState.enabled = Boolean(data.hook.enabled);
+          if (data.hook.mode === "always" || data.hook.mode === "normal") {
+            vol1ModState.mode = data.hook.mode;
+          }
+        }
+        if (data.error) setVol1ModMsg(data.error);
+        else if (data.message) setVol1ModMsg(data.message);
+        renderVol1Mod();
+      }
+
+      async function loadVol1ModState() {
+        try {
+          const resp = await fetch("/api/vol1_mod");
+          if (!resp.ok) return;
+          const data = await resp.json();
+          applyVol1ModState(data);
+        } catch (_) {}
+      }
+
+      async function postVol1ModAction(payload) {
+        try {
+          const resp = await fetch("/api/vol1_mod", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload)
+          });
+          const data = await resp.json();
+          applyVol1ModState(data);
+        } catch (err) {
+          setVol1ModMsg("Vol. 1 mod request failed: " + err.message);
+        }
+      }
+
+      el.vol1HookToggleBtn.addEventListener("click", () => {
+        postVol1ModAction({
+          action: "set_hook",
+          enabled: !vol1ModState.enabled,
+          mode: vol1ModState.mode
+        });
+      });
+
+      el.vol1ModeNormalBtn.addEventListener("click", () => {
+        vol1ModState.mode = "normal";
+        renderVol1Mod();
+        if (vol1ModState.enabled) {
+          postVol1ModAction({ action: "set_hook", enabled: true, mode: "normal" });
+        }
+      });
+
+      el.vol1ModeAlwaysBtn.addEventListener("click", () => {
+        vol1ModState.mode = "always";
+        renderVol1Mod();
+        if (vol1ModState.enabled) {
+          postVol1ModAction({ action: "set_hook", enabled: true, mode: "always" });
+        }
+      });
+
+      el.vol1ModDetails.addEventListener("toggle", () => {
+        if (el.vol1ModDetails.open) loadVol1ModState();
+      });
+
       renderGrid();
       pollBackendState();
       loadBadgeState();
+      loadVol1ModState();
       setInterval(pollBackendState, 400);
     })();
   </script>

@@ -275,11 +275,16 @@ def test_4_http_api_and_ui() -> None:
             show_res = json.loads(resp.read().decode("utf-8"))
             assert show_res["ok"] is True
 
-        # Check GET /api/badges
+        # Check GET /api/badges and GET /api/vol1_mod
         with urllib.request.urlopen(base + "/api/badges", timeout=2.0) as resp:
             assert resp.status == 200
             bdg = json.loads(resp.read().decode("utf-8"))
             assert bdg["ok"] is True and len(bdg["categories"]) == 8
+
+        with urllib.request.urlopen(base + "/api/vol1_mod", timeout=2.0) as resp:
+            assert resp.status == 200
+            v1m = json.loads(resp.read().decode("utf-8"))
+            assert v1m["ok"] is True and "hook" in v1m and "vol1_found" in v1m
 
         # Verify LexAutoSolver.exe exists and is compiled as IMAGE_SUBSYSTEM_WINDOWS_GUI (2).
         exe_path = HERE.parent / "LexAutoSolver.exe"
@@ -311,6 +316,7 @@ def test_4_http_api_and_ui() -> None:
             "ui.html",
             "app.py",
             "badge_trainer.py",
+            "vol1_rainbow_mod.py",
             "pak_assets.py",
             "solver.py",
             "vision_win32.py",
@@ -704,6 +710,134 @@ def test_8_vol2_platinum_badge_trainer() -> None:
     )
 
 
+def test_9_vol1_rainbow_wildcard_mod(assets: GameAssets) -> None:
+    import re
+    import tempfile
+
+    import badge_trainer as bt
+    import vol1_rainbow_mod as v1
+
+    # 1. Verify procedural 50x50 Vol. 1 Rainbow tile + '?' glyph is recognized as ("?", "rainbow") >= 0.80.
+    proc_bg = v1.make_procedural_rainbow_tile_50x50()
+    proc_cell = _render_glyph_on_bg(assets, proc_bg, "?", shift_x=2, shift_y=2, with_pips=False)
+    rch, rkind, rsc = recognize_tile_50x50(assets, proc_cell)
+    assert rch == "?" and rkind == "rainbow" and rsc >= 0.80, (
+        f"Procedural Vol. 1 Rainbow tile OCR failed: {(rch, rkind, rsc)}"
+    )
+
+    # 2. Verify Rainbow wildcard (+25% gem bonus) yields higher est_hearts than plain 1.0-weight letter equivalent.
+    plain_tiles = [
+        {"index": i, "row": i // 4, "col": i % 4, "letter": ch, "kind": "normal", "confidence": 1.0}
+        for i, ch in enumerate("QUARTZEENSINGLED")
+    ]
+    wild_tiles = [
+        {
+            "index": i,
+            "row": i // 4,
+            "col": i % 4,
+            "letter": "?" if i == 2 else ch,
+            "kind": "rainbow" if i == 2 else "normal",
+            "confidence": 1.0,
+        }
+        for i, ch in enumerate("QUARTZEENSINGLED")
+    ]
+    plain_q = next(w for w in solve_board(assets, plain_tiles, query="QUARTZ", limit=10)["words"] if w["word"] == "QUARTZ")
+    wild_q = next(w for w in solve_board(assets, wild_tiles, query="QUARTZ", limit=10)["words"] if w["word"] == "QUARTZ")
+    assert wild_q["est_hearts"] > plain_q["est_hearts"], (
+        f"Rainbow wildcard should add +25% bonus damage: wild={wild_q['est_hearts']} vs plain={plain_q['est_hearts']}"
+    )
+
+    # 3. Verify install / mode-switch / remove lifecycle, flat JeffLua brace depth, and LuaV chunk structure.
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir)
+        st_norm = v1.install_vol1_rainbow_hook(tmp, mode="normal")
+        assert st_norm["enabled"] is True and st_norm["mode"] == "normal"
+        cfg_file = tmp / v1.VOL1_CFG_REL_PATH
+        assert cfg_file.is_file() and cfg_file.read_text(encoding="ascii") == "normal"
+
+        st_always = v1.install_vol1_rainbow_hook(tmp, mode="always")
+        assert st_always["enabled"] is True and st_always["mode"] == "always"
+        assert cfg_file.read_text(encoding="ascii") == "always"
+
+        hook_bytes = Path(st_always["hook_path"]).read_bytes()
+        assert hook_bytes.startswith(bt.LUAV_HEADER), "Invalid LuaV header in Vol. 1 Rainbow hook"
+        hook_src = v1.build_vol1_rainbow_hook_source("always")
+        assert re.search(r"\b(then|end|elseif)\b", hook_src) is None, (
+            "JeffLua must not use Lua then/end/elseif keywords"
+        )
+        assert "#" not in hook_src, "JeffLua must not use Lua # length operator"
+        assert ", 1, true)" not in hook_src, "JeffLua string.find is 0-indexed"
+
+        depth = 0
+        for line_no, raw_line in enumerate(hook_src.splitlines(), 1):
+            stripped = raw_line.strip()
+            if stripped.startswith(("function ", "def ")):
+                assert depth == 0, f"Nested declaration at line {line_no} (depth={depth}): {stripped}"
+            in_str = False
+            for ch in raw_line:
+                if ch == '"':
+                    in_str = not in_str
+                elif not in_str:
+                    if ch == "{":
+                        depth += 1
+                    elif ch == "}":
+                        depth -= 1
+        assert depth == 0, f"Unbalanced braces in Vol. 1 Rainbow hook (final depth={depth})"
+
+        for required_tok in (
+            "gGetStartupScriptTable",
+            'LETTER_BONUSES["?"] = 0',
+            'GEM_BONUS_PCT["rainbow"] = 0.25',
+            'GEM_ALCHEMY_VALUES["rainbow"] = hi',
+            "function RainbowTile:new(...)",
+            "function RainbowTile:Init(argTable)",
+            "function RainbowTile:SaveData()",
+            "function __gLexV1TEM:ValidWordSpelled(is_valid, num_tiles, ...)",
+            "gBoard:ValidateWord(",
+            "gBoard:CheckIfWordStillValid()",
+            "function __gLexV1BEM:SubmitTiles(num_tiles, word)",
+            "function __gLexV1BEM:CreateBonusTiles(...)",
+            "RegisterLinkedClass = __LexV1RegisterLinkedClass",
+            'print("[LexVol1Rainbow] Vol. 1 Rainbow wildcard hook active")',
+        ):
+            assert required_tok in hook_src, f"Missing required Vol. 1 Rainbow symbol: {required_tok}"
+
+        # Parse the generated LuaV 5.0.2 binary chunk and verify zero trailing bytes.
+        p = len(bt.LUAV_HEADER)
+        sl = struct.unpack_from("<I", hook_bytes, p)[0]
+        p += 4 + sl + 12
+        nlines = struct.unpack_from("<I", hook_bytes, p)[0]
+        p += 4 + 4 * nlines
+        nloc, nup = struct.unpack_from("<II", hook_bytes, p)
+        assert nloc == 0 and nup == 0
+        p += 8
+        nk = struct.unpack_from("<I", hook_bytes, p)[0]
+        assert nk == 3
+        p += 4
+        parsed_consts: list[str] = []
+        for _ in range(nk):
+            assert hook_bytes[p] == 5
+            cl = struct.unpack_from("<I", hook_bytes, p + 1)[0]
+            parsed_consts.append(hook_bytes[p + 5 : p + 5 + cl].rstrip(b"\x00").decode("latin1"))
+            p += 5 + cl
+        assert parsed_consts == ["pcall", "loadstring", hook_src]
+        assert struct.unpack_from("<I", hook_bytes, p)[0] == 0
+        p += 4
+        ncode = struct.unpack_from("<I", hook_bytes, p)[0]
+        assert ncode == 6
+        p += 4 + 4 * ncode
+        assert p == len(hook_bytes), f"Unexpected trailing bytes in Vol. 1 LuaV chunk: {p} != {len(hook_bytes)}"
+
+        st_off = v1.remove_vol1_rainbow_hook(tmp)
+        assert st_off["enabled"] is False
+        assert not Path(st_always["hook_path"]).exists() and not cfg_file.exists()
+
+    print(
+        f"[TEST 9] PASS - Vol. 1 Rainbow (?) procedural OCR ({rsc:.3f}), +25% bonus scoring "
+        f"({wild_q['est_hearts']} vs {plain_q['est_hearts']}), and flat JeffLua LuaV hook verified."
+    )
+
+
 def main() -> int:
     assets = test_1_pak_and_dictionary()
     test_2_recognizer_benchmark(assets)
@@ -713,6 +847,7 @@ def main() -> int:
     test_6_arena_focus_fade_preservation(assets)
     test_7_vol2_wildcards_and_tiles(assets)
     test_8_vol2_platinum_badge_trainer()
+    test_9_vol1_rainbow_wildcard_mod(assets)
     print("ALL TESTS PASSED.")
     return 0
 

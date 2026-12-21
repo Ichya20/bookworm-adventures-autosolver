@@ -42,6 +42,14 @@ In Arena timed mode (Vol. 1 and Vol. 2), the game automatically pauses and fades
 
 For the fastest Arena loop, keep `Pin: On` and `Auto: On` enabled so each new board appears in the floating panel as soon as tiles land, or press `F9` directly in-game without switching windows.
 
+## Volume 1 Rainbow wildcard mod
+
+Open `Vol. 1 Rainbow Tiles (?)` in the companion window to bring *Bookworm Adventures Volume 2*'s Rainbow (`?`) wildcard tile mechanic (+25% gem bonus damage, matches any letter `A-Z` or `Qu`) into *Bookworm Adventures Deluxe* (Volume 1):
+
+- Toggle `Rainbow Tiles (?): On` to install a lightweight PopCap script hook (`scripts\packs\zz_lex_vol1_rainbow.luc`) and live spawn config (`scripts\packs\zz_lex_vol1_rainbow.txt`) inside your Volume 1 directory. Combining 3 or more Gem tiles in one word crafts a Rainbow (`?`) tile on the replacement drop, and `?` tiles also spawn during battles without overwriting existing gems or ailments.
+- Switch between `Vol. 2 + Random` (3+ Gem crafting plus random spawns on battle start, Scramble, and replacement drops) and `Every Turn` (always keeps at least one `?` wildcard tile on the 4x4 grid). Mode changes take effect live even while Volume 1 is already running.
+- Turning the toggle off deletes the hook files cleanly. Mid-battle saves remain safe to load even after disabling the mod.
+
 ## Volume 2 Platinum badge trainer
 
 Open `Vol. 2 Platinum Badges` in the companion window to manage all 8 *Bookworm Adventures Volume 2* Adventure Replay badge categories (`Thesaurus`, `Gem`, `Beatdown`, `Sniper`, `Rainbow`, `Ninja`, `Bonus`, and `Alliterator`) either per category or all at once:
@@ -57,12 +65,13 @@ Open `Vol. 2 Platinum Badges` in the companion window to manage all 8 *Bookworm 
 | `Start_AutoSolver.bat` | Shortcut wrapper that launches `LexAutoSolver.exe` |
 | `autosolver/pak_assets.py` | Multi-edition XOR `0xF7` reader for Vol. 1/Vol. 2 `main.pak`, prefix decompressor for `data\compressed.txt`, 3-tier bitmask builder, and 27-glyph `CooperBlack24` extractor |
 | `autosolver/vision_win32.py` | Vol. 1/Vol. 2 window detector, DPI-aware Win32 capture (`PrintWindow` + `BitBlt`), golden-pillar grid locator, tile/gem/Vol. 2 recognizer, `Always-on-Top` docking, and `SendInput` auto-clicker |
-| `autosolver/solver.py` | Vectorized 3-mask NumPy word filter (including Rainbow `?` wildcards), PopCap heart damage calculator, and 3-gem Rainbow crafting detector |
+| `autosolver/solver.py` | Vectorized 3-mask NumPy word filter (including Rainbow `?` wildcards with +25% gem bonus), PopCap heart damage calculator, and 3-gem Rainbow crafting detector |
+| `autosolver/vol1_rainbow_mod.py` | PopCap `LuaV` runtime hook generator that adds Volume 2 Rainbow (`?`) wildcard tiles (3+ Gem crafting and random/every-turn battle spawns) to Volume 1 |
 | `autosolver/badge_trainer.py` | Byte-exact Vol. 2 `.bwa` profile parser/editor (with backup/restore) and PopCap `LuaV` Boss Stage Auto-Platinum popup hook generator |
-| `autosolver/app.py` | Local HTTP server (`127.0.0.1:8765`), automatic Vol. 1/Vol. 2 `main.pak` hot-switcher, focus-aware Arena watcher, `/api/badges` trainer endpoints, global `F8`/`F9` hotkeys, and `--app-lifecycle` watchdog |
-| `autosolver/ui.html` | Compact single-column companion interface with Light/Dark themes, interactive tile editor modal (including Rainbow `?`, Cursed, Warped, Fire), manual board input, and Vol. 2 Platinum Badges trainer panel |
+| `autosolver/app.py` | Local HTTP server (`127.0.0.1:8765`), automatic Vol. 1/Vol. 2 `main.pak` hot-switcher, focus-aware Arena watcher, `/api/vol1_mod` and `/api/badges` endpoints, global `F8`/`F9` hotkeys, and `--app-lifecycle` watchdog |
+| `autosolver/ui.html` | Compact single-column companion interface with Light/Dark themes, interactive tile editor modal (including Rainbow `?`, Cursed, Warped, Fire), manual board input, Vol. 1 Rainbow Tiles panel, and Vol. 2 Platinum Badges trainer panel |
 | `autosolver/launcher.cs` | C# source for `LexAutoSolver.exe` (recompilable with Windows `.NET Framework` `csc.exe /target:winexe`) |
-| `autosolver/self_test.py` | Automated 8-suite test harness covering `main.pak` loading, 208-tile glyph benchmark, solver ranking, HTTP endpoints, 125% DPI trimming, Arena fade preservation, Vol. 2 wildcards, and the Platinum badge trainer |
+| `autosolver/self_test.py` | Automated 9-suite test harness covering `main.pak` loading, 208-tile glyph benchmark, solver ranking, HTTP endpoints, 125% DPI trimming, Arena fade preservation, Vol. 2 wildcards, the Platinum badge trainer, and the Vol. 1 Rainbow wildcard mod |
 
 ## Running tests
 
@@ -72,7 +81,7 @@ From your *Bookworm Adventures Deluxe* or *Bookworm Adventures Volume 2* directo
 py autosolver\self_test.py
 ```
 
-The suite checks `main.pak` decompression (167,624 words for Vol. 1 or 191,743 words for Vol. 2), 208/208 synthetic `CooperBlack24` glyph matches across 8 tile backgrounds, solver speed and gem priority, all local HTTP endpoints (including `/api/autowatch` and `/api/badges`), GUI subsystem verification on `LexAutoSolver.exe`, 125% DPI padding trimming, Arena focus-loss fade preservation, Vol. 2 Rainbow (`?`) wildcard and special-tile handling, and byte-exact `.bwa` + `LuaV` Platinum badge trainer round-trips.
+The suite checks `main.pak` decompression (167,624 words for Vol. 1 or 191,743 words for Vol. 2), 208/208 synthetic `CooperBlack24` glyph matches across 8 tile backgrounds, solver speed and gem priority, all local HTTP endpoints (including `/api/autowatch`, `/api/badges`, and `/api/vol1_mod`), GUI subsystem verification on `LexAutoSolver.exe`, 125% DPI padding trimming, Arena focus-loss fade preservation, Vol. 2 Rainbow (`?`) wildcard and special-tile handling, byte-exact `.bwa` + `LuaV` Platinum badge trainer round-trips, and Vol. 1 Rainbow (`?`) procedural OCR and `LuaV` hook verification.
 
 ## Disclaimer
 
