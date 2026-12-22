@@ -95,7 +95,7 @@ def build_vol1_rainbow_hook_source(mode: str = "normal") -> str:
         "def __gLexV1TileM = {};\n"
         "def __gLexV1TEM = {};\n"
         "def __gLexV1BEM = {};\n"
-        "def __gLexV1St = {useLiveFile=false, rainbowImg=nil, rainbowBound=false, alchemyAdded=false, needInitialSpawn=false, needRecheck=false, waitTicks=0, tickCnt=0, spawnedEnemy=nil, spawnedStage=-1, spawnedHead=-1, spawnedBook=-1, spawnedChap=-1, origReg=nil, resolving=false, craftRainbow=false, origTileDraw=nil, origTileSel=nil, origTileSave=nil, origTileRemImm=nil, origTEValid=nil, origTEDesel=nil, origTEUnreg=nil, origTEStopped=nil, origTEUpdate=nil, origTERestore=nil, origTEAward=nil, origBESetup=nil, origBESetupComb=nil, origBENextStage=nil, origBESubmit=nil, origBECreateBonus=nil, origBEStartRound=nil, origBEScrambleDone=nil, origBEInitChap=nil, origBEIntroDone=nil, origBENextDone=nil};\n"
+        "def __gLexV1St = {useLiveFile=false, rainbowImg=nil, rainbowBound=false, origBEGetAlchemy=nil, needInitialSpawn=false, needRecheck=false, waitTicks=0, tickCnt=0, spawnedEnemy=nil, spawnedStage=-1, spawnedHead=-1, spawnedBook=-1, spawnedChap=-1, origReg=nil, resolving=false, craftRainbow=false, origTileDraw=nil, origTileSel=nil, origTileSave=nil, origTileRemImm=nil, origTEValid=nil, origTEDesel=nil, origTEUnreg=nil, origTEStopped=nil, origTEUpdate=nil, origTERestore=nil, origTEAward=nil, origBESetup=nil, origBESetupComb=nil, origBENextStage=nil, origBESubmit=nil, origBECreateBonus=nil, origBEStartRound=nil, origBEScrambleDone=nil, origBEInitChap=nil, origBEIntroDone=nil, origBENextDone=nil};\n"
         "def RainbowTile = {};\n"
         "def RainbowTile_mt = {__index = RainbowTile};\n"
         "function __LexV1Call0(fn, obj)\n"
@@ -179,12 +179,14 @@ def build_vol1_rainbow_hook_source(mode: str = "normal") -> str:
         "    }\n"
         '    if (table.contains(_G, "GEM_BONUS_PCT") && GEM_BONUS_PCT ~= nil)\n'
         "    {\n"
-        '        GEM_BONUS_PCT["rainbow"] = 0.25;\n'
+        '        if (!table.contains(GEM_BONUS_PCT, "rainbow") || GEM_BONUS_PCT["rainbow"] == nil)\n'
+        "        {\n"
+        '            GEM_BONUS_PCT["rainbow"] = 0.25;\n'
+        "        }\n"
         "    }\n"
-        '    if (!__gLexV1St.alchemyAdded && table.contains(_G, "GEM_ALCHEMY_VALUES") && GEM_ALCHEMY_VALUES ~= nil && table.contains(_G, "common") && common ~= nil)\n'
+        '    if (table.contains(_G, "GEM_ALCHEMY_VALUES") && GEM_ALCHEMY_VALUES ~= nil && table.contains(GEM_ALCHEMY_VALUES, 2) && GEM_ALCHEMY_VALUES[2] ~= nil)\n'
         "    {\n"
-        "        common.Append(GEM_ALCHEMY_VALUES, {rainbow = 4});\n"
-        "        __gLexV1St.alchemyAdded = true;\n"
+        '        GEM_ALCHEMY_VALUES[2]["rainbow"] = 4;\n'
         "    }\n"
         "}\n"
         "function __LexV1CheckImgCelWidth(img)\n"
@@ -1192,6 +1194,19 @@ def build_vol1_rainbow_hook_source(mode: str = "normal") -> str:
         "    }\n"
         '    print("[LexVol1Rainbow] Attached to TileEngine");\n'
         "}\n"
+        "function __LexV1BEGetAlchemy(selfObj, name)\n"
+        "{\n"
+        '    if (name == "rainbow")\n'
+        "    {\n"
+        "        return 4;\n"
+        "    }\n"
+        "    if (__gLexV1St.origBEGetAlchemy ~= nil)\n"
+        "    {\n"
+        "        local res = __gLexV1St.origBEGetAlchemy(selfObj, name);\n"
+        "        return res;\n"
+        "    }\n"
+        "    return 4;\n"
+        "}\n"
         "function __LexV1AttachBattleEngine(tbl)\n"
         "{\n"
         '    if (tbl == nil || tbl["Setup"] == __gLexV1BEM["Setup"])\n'
@@ -1209,6 +1224,7 @@ def build_vol1_rainbow_hook_source(mode: str = "normal") -> str:
         '    __gLexV1St.origBEInitChap = tbl["InitChapterStart"];\n'
         '    __gLexV1St.origBEIntroDone = tbl["IntroDialogComplete"];\n'
         '    __gLexV1St.origBENextDone = tbl["NextEnemyDialogComplete"];\n'
+        '    __gLexV1St.origBEGetAlchemy = tbl["GetAlchemyValue"];\n'
         "    if (__gLexV1St.origBESetup ~= nil)\n"
         "    {\n"
         '        tbl["Setup"] = __gLexV1BEM["Setup"];\n'
@@ -1248,6 +1264,10 @@ def build_vol1_rainbow_hook_source(mode: str = "normal") -> str:
         "    if (__gLexV1St.origBENextDone ~= nil)\n"
         "    {\n"
         '        tbl["NextEnemyDialogComplete"] = __gLexV1BEM["NextEnemyDialogComplete"];\n'
+        "    }\n"
+        "    if (__gLexV1St.origBEGetAlchemy ~= nil)\n"
+        "    {\n"
+        '        tbl["GetAlchemyValue"] = __LexV1BEGetAlchemy;\n'
         "    }\n"
         '    print("[LexVol1Rainbow] Attached to BattleEngine");\n'
         "}\n"

@@ -20,6 +20,7 @@ if str(HERE) not in sys.path:
 from pak_assets import GameAssets
 from solver import solve_board
 from vision_win32 import (
+    _is_game_window_match,
     analyze_grid_from_canvas,
     locate_grid_box_800,
     recognize_tile_50x50,
@@ -246,6 +247,9 @@ def test_4_http_api_and_ui() -> None:
             assert len(solved["words"][0]["tile_indices"]) >= 3
 
         # Check POST /api/capture handles both live game and no-game states gracefully.
+        assert _is_game_window_match("Bookworm Adventures Deluxe - File Explorer", "explorer.exe") is False
+        assert _is_game_window_match("Bookworm Adventures Deluxe 1.0", "popcapgame1.exe") is True
+        assert _is_game_window_match("Bookworm Adventures Volume 2", "BookwormAdventuresVol2.exe") is True
         cap_req = urllib.request.Request(
             base + "/api/capture",
             data=json.dumps({"reset_selection": False, "sort_by": "longest"}).encode("utf-8"),
@@ -805,6 +809,9 @@ def test_9_vol1_rainbow_wildcard_mod(assets: GameAssets) -> None:
             "Vol. 1 Image Lua binding exposes GetCelWidth(), not GetWidth()"
         )
         assert "pcall(" in hook_src, "Vol. 1 Rainbow hook must guard runtime callbacks with pcall"
+        assert "common.Append(GEM_ALCHEMY_VALUES" not in hook_src, (
+            "Do not append to GEM_ALCHEMY_VALUES (Lua 5.0 array length stays 7 and crashes BattleEngine.lua:3247)"
+        )
 
         depth = 0
         for line_no, raw_line in enumerate(hook_src.splitlines(), 1):
@@ -858,7 +865,8 @@ def test_9_vol1_rainbow_wildcard_mod(assets: GameAssets) -> None:
             "gGetStartupScriptTable",
             'LETTER_BONUSES["?"] = 0',
             'GEM_BONUS_PCT["rainbow"] = 0.25',
-            "common.Append(GEM_ALCHEMY_VALUES, {rainbow = 4})",
+            'GEM_ALCHEMY_VALUES[2]["rainbow"] = 4',
+            "function __LexV1BEGetAlchemy(selfObj, name)",
             "function RainbowTile:new(...)",
             "function RainbowTile:Init(argTable)",
             "function RainbowTile:SaveData()",

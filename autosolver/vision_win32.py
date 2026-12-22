@@ -475,6 +475,20 @@ def _get_window_title(hwnd: int) -> str:
     return buf.value.strip()
 
 
+def _is_game_window_match(title: str, proc_name: str) -> bool:
+    title_l = title.lower()
+    proc_l = proc_name.lower()
+    if "auto-solver" in title_l or "fatal error" in title_l:
+        return False
+    if proc_l in GAME_EXE_NAMES:
+        return True
+    if proc_l:
+        return ("bookworm" in proc_l or proc_l.startswith("popcapgame")) and (
+            "solver" not in proc_l and "trainer" not in proc_l
+        )
+    return "bookworm adventures" in title_l and "file explorer" not in title_l
+
+
 def find_game_window() -> dict[str, Any] | None:
     found: list[dict[str, Any]] = []
 
@@ -485,15 +499,7 @@ def find_game_window() -> dict[str, Any] | None:
         title_l = title.lower()
         exe_path = _get_process_image_path(hwnd)
         proc_name = exe_path.rsplit("\\", 1)[-1].lower() if exe_path else ""
-        is_match = ("bookworm adventures" in title_l and "auto-solver" not in title_l) or (
-            proc_name
-            in (
-                "bookwormadventures.exe",
-                "bookwormadventuresvol2.exe",
-                "bookwormadventures2.exe",
-                "popcapgame1.exe",
-            )
-        )
+        is_match = _is_game_window_match(title, proc_name)
         if not is_match:
             return True
 
