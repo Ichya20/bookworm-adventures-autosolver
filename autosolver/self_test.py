@@ -660,6 +660,14 @@ def test_8_vol2_platinum_badge_trainer() -> None:
         assert "return __LexCall" not in hook_src and "= __LexCall" not in hook_src and "return r;" not in hook_src, (
             "Void C++ LuaClass callbacks must not capture or return nil (causes Invalid return type in LuaClassRet)"
         )
+        assert "prof:" not in hook_src and "profile:" not in hook_src, (
+            "Vol. 2 profile.* C functions are static dot-called functions, not colon methods (colon crashes at 0x0047B496)"
+        )
+        assert (
+            'prof.Set("AdventureComplete", true)' in hook_src
+            and "prof.Set(item.k, 3)" in hook_src
+            and "prof.Save()" in hook_src
+        ), "Vol. 2 badge hook must call prof.Set and prof.Save with dot syntax"
         # Every function/def declaration must be at brace depth 0 (JeffLua forbids non-local nested functions).
         depth = 0
         for line_no, raw_line in enumerate(hook_src.splitlines(), 1):

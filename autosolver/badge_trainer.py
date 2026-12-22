@@ -224,6 +224,7 @@ def discover_vol2_profiles() -> list[dict[str, Any]]:
     localapp = os.environ.get("LOCALAPPDATA", "")
     roots: list[tuple[str, Path]] = [
         ("iWin", progdata / "iWin" / "BWAVol2" / "users"),
+        ("AtomShockwave", progdata / "AtomShockwave" / "BWAVol2" / "users"),
         ("PopCap", progdata / "PopCap Games" / "BWAVol2" / "users"),
         ("PopCap", progdata / "PopCap Games" / "Bookworm Adventures Vol. 2" / "users"),
     ]
@@ -232,6 +233,7 @@ def discover_vol2_profiles() -> list[dict[str, Any]]:
         roots.extend(
             [
                 ("iWin", vs / "iWin" / "BWAVol2" / "users"),
+                ("AtomShockwave", vs / "AtomShockwave" / "BWAVol2" / "users"),
                 ("PopCap", vs / "PopCap Games" / "BWAVol2" / "users"),
                 ("PopCap", vs / "PopCap Games" / "Bookworm Adventures Vol. 2" / "users"),
             ]
@@ -427,6 +429,26 @@ def build_stage_hook_source(category_ids: list[str] | None = None) -> str:
         "    __gLexSt.pendingLoser = nil;\n"
         "    __LexCall0(__gLexSt.origSetup, self);\n"
         "}\n"
+        "function __LexBumpProfileStat(profTbl, statKey, minVal)\n"
+        "{\n"
+        "    if (profTbl == nil)\n"
+        "    {\n"
+        "        return;\n"
+        "    }\n"
+        "    local cur = 0;\n"
+        "    if (profTbl.KeyExists(statKey))\n"
+        "    {\n"
+        "        local v = profTbl.Get(statKey);\n"
+        "        if (v ~= nil)\n"
+        "        {\n"
+        "            cur = v;\n"
+        "        }\n"
+        "    }\n"
+        "    if (cur < minVal)\n"
+        "    {\n"
+        "        profTbl.Set(statKey, minVal);\n"
+        "    }\n"
+        "}\n"
         "function __LexTryBossBadges(selfObj, winner, loser)\n"
         "{\n"
         "    local activeCats = __LexReadActiveCats();\n"
@@ -446,7 +468,7 @@ def build_stage_hook_source(category_ids: list[str] | None = None) -> str:
         "    }\n"
         "    if (prof ~= nil)\n"
         "    {\n"
-        '        prof:Set("AdventureComplete", true);\n'
+        '        prof.Set("AdventureComplete", true);\n'
         "    }\n"
         '    local hasBadges = (table.contains(selfObj, "mBadges") && selfObj.mBadges ~= nil);\n'
         "    for idx, item in __gLexAllBadges\n"
@@ -455,7 +477,24 @@ def build_stage_hook_source(category_ids: list[str] | None = None) -> str:
         "        {\n"
         "            if (prof ~= nil)\n"
         "            {\n"
-        "                prof:Set(item.k, 3);\n"
+        "                prof.Set(item.k, 3);\n"
+        '                if (item.n == "Beatdown")\n'
+        "                {\n"
+        '                    __LexBumpProfileStat(prof, "Overkills", 5);\n'
+        '                    __LexBumpProfileStat(prof, "Crushes", 10);\n'
+        '                    __LexBumpProfileStat(prof, "Destroys", 15);\n'
+        '                    __LexBumpProfileStat(prof, "Obliterates", 20);\n'
+        "                }\n"
+        '                if (item.n == "Sniper")\n'
+        "                {\n"
+        '                    __LexBumpProfileStat(prof, "TotalThreeWordKills", 10);\n'
+        '                    __LexBumpProfileStat(prof, "TotalTwoWordKills", 20);\n'
+        '                    __LexBumpProfileStat(prof, "TotalOneWordKills", 50);\n'
+        "                }\n"
+        '                if (item.n == "Bonus")\n'
+        "                {\n"
+        '                    __LexBumpProfileStat(prof, "TotalBonusWords", 50);\n'
+        "                }\n"
         "            }\n"
         "            local updated = false;\n"
         "            if (hasBadges)\n"
@@ -483,10 +522,11 @@ def build_stage_hook_source(category_ids: list[str] | None = None) -> str:
         "    }\n"
         "    if (prof ~= nil)\n"
         "    {\n"
-        "        prof:Save();\n"
+        "        prof.Save();\n"
         "    }\n"
+        '    local hasUiImgs = (table.contains(_G, "IMAGE_BADGE_SCROLL") && IMAGE_BADGE_SCROLL ~= nil && table.contains(_G, "IMAGE_BADGE_COMPLETE") && IMAGE_BADGE_COMPLETE ~= nil);\n'
         '    local interrupted = (table.contains(selfObj, "mInterruptState") && selfObj.mInterruptState);\n'
-        "    if (hasBadges && *selfObj.mBadges > 0 && !interrupted)\n"
+        "    if (hasBadges && hasUiImgs && *selfObj.mBadges > 0 && !interrupted)\n"
         "    {\n"
         "        __gLexSt.deferBoss = true;\n"
         "        __gLexSt.pendingWinner = winner;\n"
