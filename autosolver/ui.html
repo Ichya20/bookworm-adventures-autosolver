@@ -803,6 +803,22 @@
         </div>
       </details>
 
+      <details id="vol1AttackDetails" class="extra-tools">
+        <summary>Vol. 1 Custom Attack VFX <span id="vol1AttackSummaryMeta" class="summary-meta">Arcane Mod</span></summary>
+        <div class="extra-body">
+          <div class="extra-row">
+            <button id="vol1AttackToggleBtn" type="button" class="btn btn-util btn-toggled" aria-pressed="false">Attack VFX: Off</button>
+            <div class="segmented" role="group" aria-label="Vol. 1 custom attack VFX style">
+              <button id="vol1AttackArcaneBtn" type="button" aria-pressed="true">Auto Gem</button>
+              <button id="vol1AttackRainbowBtn" type="button" aria-pressed="false">Prismatic</button>
+              <button id="vol1AttackSolarBtn" type="button" aria-pressed="false">Solar</button>
+            </div>
+          </div>
+          <p class="badge-help">Replaces Lex's Vol. 1 attack visuals with spinning dual magic seals, flying spelled-word letter runes, crescent cross-slashes, orbital pillars, and a word-scaled hyper-beam (damage values stay authentic). Style switches live in-game.</p>
+          <div id="vol1AttackMsg" class="notice-line" role="status" aria-live="polite" hidden></div>
+        </div>
+      </details>
+
       <details id="dictDetails" class="extra-tools">
         <summary>Custom Dictionary Words <span id="dictSummaryMeta" class="summary-meta">Checking...</span></summary>
         <div class="extra-body">
@@ -1039,6 +1055,13 @@
         vol1ModeNormalBtn: document.getElementById("vol1ModeNormalBtn"),
         vol1ModeAlwaysBtn: document.getElementById("vol1ModeAlwaysBtn"),
         vol1ModMsg: document.getElementById("vol1ModMsg"),
+        vol1AttackDetails: document.getElementById("vol1AttackDetails"),
+        vol1AttackSummaryMeta: document.getElementById("vol1AttackSummaryMeta"),
+        vol1AttackToggleBtn: document.getElementById("vol1AttackToggleBtn"),
+        vol1AttackArcaneBtn: document.getElementById("vol1AttackArcaneBtn"),
+        vol1AttackRainbowBtn: document.getElementById("vol1AttackRainbowBtn"),
+        vol1AttackSolarBtn: document.getElementById("vol1AttackSolarBtn"),
+        vol1AttackMsg: document.getElementById("vol1AttackMsg"),
         dictDetails: document.getElementById("dictDetails"),
         dictSummaryMeta: document.getElementById("dictSummaryMeta"),
         dictEditionSelect: document.getElementById("dictEditionSelect"),
@@ -1060,7 +1083,9 @@
       const vol1ModState = {
         vol1Found: false,
         enabled: false,
-        mode: "normal"
+        mode: "normal",
+        attackEnabled: false,
+        attackStyle: "arcane"
       };
 
       const badgeState = {
@@ -1792,6 +1817,16 @@
         el.vol1ModMsg.hidden = false;
       }
 
+      function setVol1AttackMsg(msg) {
+        if (!msg) {
+          el.vol1AttackMsg.hidden = true;
+          el.vol1AttackMsg.textContent = "";
+          return;
+        }
+        el.vol1AttackMsg.textContent = msg;
+        el.vol1AttackMsg.hidden = false;
+      }
+
       function renderVol1Mod() {
         const hasDir = vol1ModState.vol1Found;
         el.vol1HookToggleBtn.disabled = !hasDir;
@@ -1812,9 +1847,31 @@
         } else {
           el.vol1ModSummaryMeta.textContent = "Off";
         }
+
+        el.vol1AttackToggleBtn.disabled = !hasDir;
+        el.vol1AttackArcaneBtn.disabled = !hasDir;
+        el.vol1AttackRainbowBtn.disabled = !hasDir;
+        el.vol1AttackSolarBtn.disabled = !hasDir;
+        el.vol1AttackToggleBtn.setAttribute("aria-pressed", String(vol1ModState.attackEnabled));
+        el.vol1AttackToggleBtn.textContent = vol1ModState.attackEnabled
+          ? "Attack VFX: On"
+          : "Attack VFX: Off";
+        el.vol1AttackArcaneBtn.setAttribute("aria-pressed", String(vol1ModState.attackStyle === "arcane"));
+        el.vol1AttackRainbowBtn.setAttribute("aria-pressed", String(vol1ModState.attackStyle === "rainbow"));
+        el.vol1AttackSolarBtn.setAttribute("aria-pressed", String(vol1ModState.attackStyle === "solar"));
+        if (!hasDir) {
+          el.vol1AttackSummaryMeta.textContent = "Vol. 1 Not Found";
+        } else if (vol1ModState.attackEnabled) {
+          const lbl = vol1ModState.attackStyle === "rainbow"
+            ? "Prismatic"
+            : (vol1ModState.attackStyle === "solar" ? "Solar" : "Auto Gem");
+          el.vol1AttackSummaryMeta.textContent = "On | " + lbl;
+        } else {
+          el.vol1AttackSummaryMeta.textContent = "Off";
+        }
       }
 
-      function applyVol1ModState(data) {
+      function applyVol1ModState(data, targetArea) {
         vol1ModState.vol1Found = Boolean(data.vol1_found);
         if (data.hook) {
           vol1ModState.enabled = Boolean(data.hook.enabled);
@@ -1822,8 +1879,19 @@
             vol1ModState.mode = data.hook.mode;
           }
         }
-        if (data.error) setVol1ModMsg(data.error);
-        else if (data.message) setVol1ModMsg(data.message);
+        if (data.attack_vfx) {
+          vol1ModState.attackEnabled = Boolean(data.attack_vfx.enabled);
+          if (
+            data.attack_vfx.style === "arcane" ||
+            data.attack_vfx.style === "rainbow" ||
+            data.attack_vfx.style === "solar"
+          ) {
+            vol1ModState.attackStyle = data.attack_vfx.style;
+          }
+        }
+        const msgSetter = targetArea === "attack" ? setVol1AttackMsg : setVol1ModMsg;
+        if (data.error) msgSetter(data.error);
+        else if (data.message) msgSetter(data.message);
         renderVol1Mod();
       }
 
@@ -1836,7 +1904,7 @@
         } catch (_) {}
       }
 
-      async function postVol1ModAction(payload) {
+      async function postVol1ModAction(payload, targetArea) {
         try {
           const resp = await fetch("/api/vol1_mod", {
             method: "POST",
@@ -1844,9 +1912,10 @@
             body: JSON.stringify(payload)
           });
           const data = await resp.json();
-          applyVol1ModState(data);
+          applyVol1ModState(data, targetArea);
         } catch (err) {
-          setVol1ModMsg("Vol. 1 mod request failed: " + err.message);
+          const msgSetter = targetArea === "attack" ? setVol1AttackMsg : setVol1ModMsg;
+          msgSetter("Vol. 1 mod request failed: " + err.message);
         }
       }
 
@@ -1855,14 +1924,14 @@
           action: "set_hook",
           enabled: !vol1ModState.enabled,
           mode: vol1ModState.mode
-        });
+        }, "rainbow");
       });
 
       el.vol1ModeNormalBtn.addEventListener("click", () => {
         vol1ModState.mode = "normal";
         renderVol1Mod();
         if (vol1ModState.enabled) {
-          postVol1ModAction({ action: "set_hook", enabled: true, mode: "normal" });
+          postVol1ModAction({ action: "set_hook", enabled: true, mode: "normal" }, "rainbow");
         }
       });
 
@@ -1870,12 +1939,36 @@
         vol1ModState.mode = "always";
         renderVol1Mod();
         if (vol1ModState.enabled) {
-          postVol1ModAction({ action: "set_hook", enabled: true, mode: "always" });
+          postVol1ModAction({ action: "set_hook", enabled: true, mode: "always" }, "rainbow");
         }
       });
 
       el.vol1ModDetails.addEventListener("toggle", () => {
         if (el.vol1ModDetails.open) loadVol1ModState();
+      });
+
+      el.vol1AttackToggleBtn.addEventListener("click", () => {
+        postVol1ModAction({
+          action: "set_attack_vfx",
+          enabled: !vol1ModState.attackEnabled,
+          style: vol1ModState.attackStyle
+        }, "attack");
+      });
+
+      function setVol1AttackStyle(style) {
+        vol1ModState.attackStyle = style;
+        renderVol1Mod();
+        if (vol1ModState.attackEnabled) {
+          postVol1ModAction({ action: "set_attack_vfx", enabled: true, style: style }, "attack");
+        }
+      }
+
+      el.vol1AttackArcaneBtn.addEventListener("click", () => setVol1AttackStyle("arcane"));
+      el.vol1AttackRainbowBtn.addEventListener("click", () => setVol1AttackStyle("rainbow"));
+      el.vol1AttackSolarBtn.addEventListener("click", () => setVol1AttackStyle("solar"));
+
+      el.vol1AttackDetails.addEventListener("toggle", () => {
+        if (el.vol1AttackDetails.open) loadVol1ModState();
       });
 
       function setDictMsg(msg) {

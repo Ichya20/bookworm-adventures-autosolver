@@ -35,6 +35,12 @@ from custom_dictionary import (
 )
 from pak_assets import GameAssets
 from solver import solve_board
+from vol1_attack_mod import (
+    VALID_ATTACK_STYLES,
+    get_vol1_attack_state,
+    install_vol1_attack_hook,
+    remove_vol1_attack_hook,
+)
 from vol1_rainbow_mod import (
     VALID_SPAWN_MODES,
     find_vol1_game_dir,
@@ -527,6 +533,7 @@ class SolverService:
             "vol1_found": vol1_dir is not None,
             "vol1_running": vol1_running,
             "hook": get_vol1_rainbow_state(vol1_dir),
+            "attack_vfx": get_vol1_attack_state(vol1_dir),
         }
 
     def update_vol1_mod(self, body: dict[str, Any]) -> dict[str, Any]:
@@ -536,7 +543,7 @@ class SolverService:
         vol1_dir = find_vol1_game_dir(win.get("exe_path", "") if win else "")
 
         with self.lock:
-            if action != "set_hook":
+            if action not in ("set_hook", "set_attack_vfx"):
                 return {
                     **self.get_vol1_mod_state(),
                     "ok": False,
@@ -548,6 +555,38 @@ class SolverService:
                     "ok": False,
                     "error": "Bookworm Adventures Deluxe (Vol. 1) folder not found.",
                 }
+            if action == "set_attack_vfx":
+                enabled = bool(body.get("enabled", True))
+                style = str(body.get("style", "arcane")).strip().lower()
+                if style not in VALID_ATTACK_STYLES:
+                    style = "arcane"
+                style_labels = {
+                    "arcane": "Auto Gem",
+                    "rainbow": "Prismatic",
+                    "solar": "Solar Dragon",
+                }
+                was_enabled = get_vol1_attack_state(vol1_dir)["enabled"]
+                if enabled:
+                    st = install_vol1_attack_hook(vol1_dir, style=style)
+                    lbl = style_labels.get(st["style"], "Auto Gem")
+                    if vol1_running and not was_enabled:
+                        hint = "Restart Vol. 1 once to load the custom attack VFX hook."
+                    elif vol1_running:
+                        hint = "Attack VFX style updated live for your running Vol. 1 session."
+                    else:
+                        hint = "Launch Vol. 1 and attack in battle to see Lex's custom VFX."
+                    msg = f"Vol. 1 Custom Attack VFX enabled ({lbl}). {hint}"
+                else:
+                    remove_vol1_attack_hook(vol1_dir)
+                    msg = (
+                        "Vol. 1 Custom Attack VFX disabled and removed. "
+                        + (
+                            "Custom VFX paused immediately; restart Vol. 1 to unload fully."
+                            if vol1_running
+                            else "Vol. 1 will use standard Lex attacks on next launch."
+                        )
+                    )
+                return {**self.get_vol1_mod_state(), "ok": True, "message": msg}
             enabled = bool(body.get("enabled", True))
             mode = str(body.get("mode", "normal")).strip().lower()
             if mode not in VALID_SPAWN_MODES:

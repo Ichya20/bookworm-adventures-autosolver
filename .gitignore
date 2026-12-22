@@ -18,6 +18,7 @@
 !autosolver/solver.py
 !autosolver/ui.html
 !autosolver/vision_win32.py
+!autosolver/vol1_attack_mod.py
 !autosolver/vol1_rainbow_mod.py
 
 # Ignore Python bytecode and runtime port marker

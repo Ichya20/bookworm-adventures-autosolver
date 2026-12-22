@@ -205,6 +205,7 @@ def test_4_http_api_and_ui() -> None:
         assert ready, "Local HTTP server did not start within 4s"
         assert '<html lang="en"' in html
         assert "<main" in html and "<h1>" in html
+        assert 'id="vol1AttackToggleBtn"' in html
         assert "\u2014" not in html, "Em dash (U+2014) found in ui.html!"
 
         # Check GET /api/state
@@ -289,6 +290,7 @@ def test_4_http_api_and_ui() -> None:
             assert resp.status == 200
             v1m = json.loads(resp.read().decode("utf-8"))
             assert v1m["ok"] is True and "hook" in v1m and "vol1_found" in v1m
+            assert "attack_vfx" in v1m and "style" in v1m["attack_vfx"]
 
         with urllib.request.urlopen(base + "/api/dictionary", timeout=3.0) as resp:
             assert resp.status == 200
@@ -1018,6 +1020,132 @@ def test_10_custom_dictionary(assets: GameAssets) -> None:
     )
 
 
+def test_11_vol1_custom_attack_mod() -> None:
+    import re
+    import tempfile
+
+    import badge_trainer as bt
+    import vol1_attack_mod as va
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir)
+        st0 = va.get_vol1_attack_state(tmp)
+        assert st0["enabled"] is False and st0["style"] == "arcane"
+
+        for style in ("arcane", "rainbow", "solar"):
+            st = va.install_vol1_attack_hook(tmp, style=style)
+            assert st["enabled"] is True and st["style"] == style
+            cfg_file = tmp / va.VOL1_ATK_CFG_REL_PATH
+            assert cfg_file.is_file() and cfg_file.read_text(encoding="ascii").strip() == style
+
+        st_arcane = va.install_vol1_attack_hook(tmp, style="arcane")
+        hook_bytes = Path(st_arcane["hook_path"]).read_bytes()
+        assert hook_bytes.startswith(bt.LUAV_HEADER)
+
+        hook_src = va.build_vol1_attack_hook_source("arcane")
+        assert re.search(r"\b(then|end|elseif)\b", hook_src) is None, "JeffLua must use C-style braces"
+        assert "#" not in hook_src, "JeffLua must not use Lua # length operator"
+        assert ", 1, true)" not in hook_src, "JeffLua string.find is 0-indexed"
+        assert ":GetWidth(" not in hook_src and ":GetCelWidth()" in hook_src, (
+            "Vol. 1 Image Lua binding exposes GetCelWidth(), not GetWidth()"
+        )
+        assert "DrawLine(" not in hook_src, "Avoid unverified DrawLine() calls in Vol. 1 Graphics"
+        assert "GetWordValue" not in hook_src, "Never wrap TileEngine:GetWordValue (critical CLASSCALL damage path)"
+        assert "pcall(" in hook_src, "Vol. 1 Attack VFX hook must guard runtime callbacks with pcall"
+
+        depth = 0
+        for line_no, raw_line in enumerate(hook_src.splitlines(), 1):
+            stripped = raw_line.strip()
+            if stripped.startswith(("function ", "def ")):
+                assert depth == 0, f"Nested declaration at line {line_no} (depth={depth}): {stripped}"
+            in_str = False
+            for ch in raw_line:
+                if ch == '"':
+                    in_str = not in_str
+                elif not in_str:
+                    if ch == "{":
+                        depth += 1
+                    elif ch == "}":
+                        depth -= 1
+        assert depth == 0, f"Unbalanced braces in Vol. 1 Attack VFX hook (final depth={depth})"
+
+        # Enforce pure void returns inside C++ callback wrappers and __LexAtkCall* helpers.
+        cur_fn = ""
+        fn_depth = 0
+        for line_no, raw_line in enumerate(hook_src.splitlines(), 1):
+            stripped = raw_line.strip()
+            if stripped.startswith("function "):
+                cur_fn = stripped
+                fn_depth = 0
+            in_str = False
+            for ch in raw_line:
+                if ch == '"':
+                    in_str = not in_str
+                elif not in_str:
+                    if ch == "{":
+                        fn_depth += 1
+                    elif ch == "}":
+                        fn_depth -= 1
+            if cur_fn.startswith(("function __LexAtkCall", "function __gLexAtkBEM:", "function __gLexAtkLDAM:")):
+                if re.match(r"^return\s+\S", stripped):
+                    raise AssertionError(
+                        f"Non-void return inside void callback {cur_fn} at line {line_no}: {stripped}"
+                    )
+            if fn_depth == 0 and "}" in stripped:
+                cur_fn = ""
+
+        for required_tok in (
+            "gGetStartupScriptTable",
+            "!__LEX_ATK_ORB",
+            "!__LEX_ATK_RING",
+            "!__LEX_ATK_STAR",
+            "!__LEX_ATK_SLASH",
+            "DrawCreaturesLowerLayer",
+            "DrawCreaturesTopLayer",
+            "LexDefaultAttack",
+            "mShakeMax",
+            "RegisterLinkedClass = __LexAtkRegisterLinkedClass",
+            "[LexVol1Attack] Vol. 1 Custom Attack VFX hook active",
+        ):
+            assert required_tok in hook_src, f"Missing required Vol. 1 Attack VFX symbol: {required_tok}"
+
+        # Parse generated LuaV 5.0.2 binary chunk and verify exact layout and zero trailing bytes.
+        p = len(bt.LUAV_HEADER)
+        sl = struct.unpack_from("<I", hook_bytes, p)[0]
+        p += 4 + sl + 12
+        nlines = struct.unpack_from("<I", hook_bytes, p)[0]
+        p += 4 + 4 * nlines
+        nloc, nup = struct.unpack_from("<II", hook_bytes, p)
+        assert nloc == 0 and nup == 0
+        p += 8
+        nk = struct.unpack_from("<I", hook_bytes, p)[0]
+        assert nk == 3
+        p += 4
+        parsed_consts: list[str] = []
+        for _ in range(nk):
+            assert hook_bytes[p] == 5
+            cl = struct.unpack_from("<I", hook_bytes, p + 1)[0]
+            parsed_consts.append(hook_bytes[p + 5 : p + 5 + cl].rstrip(b"\x00").decode("latin1"))
+            p += 5 + cl
+        assert parsed_consts == ["pcall", "loadstring", hook_src]
+        assert struct.unpack_from("<I", hook_bytes, p)[0] == 0
+        p += 4
+        ncode = struct.unpack_from("<I", hook_bytes, p)[0]
+        assert ncode == 6
+        p += 4 + 4 * ncode
+        assert p == len(hook_bytes), f"Unexpected trailing bytes in Vol. 1 Attack LuaV chunk: {p} != {len(hook_bytes)}"
+
+        st_off = va.remove_vol1_attack_hook(tmp)
+        assert st_off["enabled"] is False
+        assert not Path(st_arcane["hook_path"]).exists()
+        assert not (tmp / va.VOL1_ATK_CFG_REL_PATH).exists()
+
+    print(
+        "[TEST 11] PASS - Vol. 1 Custom Attack VFX styles (arcane/rainbow/solar), flat JeffLua LuaV chunk, "
+        "void callback hygiene, and install/remove lifecycle verified."
+    )
+
+
 def main() -> int:
     assets = test_1_pak_and_dictionary()
     test_2_recognizer_benchmark(assets)
@@ -1029,6 +1157,7 @@ def main() -> int:
     test_8_vol2_platinum_badge_trainer()
     test_9_vol1_rainbow_wildcard_mod(assets)
     test_10_custom_dictionary(assets)
+    test_11_vol1_custom_attack_mod()
     print("ALL TESTS PASSED.")
     return 0
 

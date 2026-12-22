@@ -50,6 +50,14 @@ Open `Vol. 1 Rainbow Tiles (?)` in the companion window to bring *Bookworm Adven
 - Switch between `Vol. 2 + Random` (guaranteed new `?` spawn on every new enemy, stage, boss phase, book switch, and empty-board Scramble, 3+ Gem crafting, plus boosted 55% to 80% replacement and round spawns up to 3 `?` tiles) and `Every Turn` (always keeps at least one `?` wildcard tile on the 4x4 grid plus boosted multi-wildcard spawns). Mode changes take effect live even while Volume 1 is already running.
 - Turning the toggle off deletes the hook files cleanly. Mid-battle saves remain safe to load even after disabling the mod.
 
+## Volume 1 custom Lex attack VFX mod
+
+Open `Vol. 1 Custom Attack VFX` in the companion window to upgrade Lex's attack presentation in *Bookworm Adventures Deluxe* (Volume 1) without altering authentic damage numbers:
+
+- Toggle `Attack VFX: On` to install a procedural PopCap script hook (`scripts\packs\zz_lex_vol1_attack.luc`) and live style config (`scripts\packs\zz_lex_vol1_attack.txt`) inside your Volume 1 directory.
+- Renders counter-rotating dual arcane magic seals behind Lex, launches glowing spelled-word letter runes across the arena, slices enemies with glowing crescent cross-slashes, and scales into orbital pillars, shockwave rings, supernova star bursts, and a full-stage hyper-beam on stronger or gem-infused words.
+- Switch live between `Auto Gem` (adapts colors to Diamond, Crystal, Ruby, Emerald, Amethyst, and Rainbow tiles), `Prismatic` (6-color rainbow overdrive on every attack), and `Solar` (gold-crimson dragon fire). Turning the toggle off removes the hook files cleanly.
+
 ## Custom dictionary words
 
 Open `Custom Dictionary Words` in the companion window to add new 3 to 16 letter words or short phrases directly into your local Volume 1 or Volume 2 `main.pak` (`data\compressed.txt`, plus `data\compressed_attribs.dat` in Volume 2) and hot-reload the solver word list:
@@ -75,12 +83,13 @@ Open `Vol. 2 Platinum Badges` in the companion window to manage all 8 *Bookworm 
 | `autosolver/custom_dictionary.py` | Byte-exact PopCap `main.pak` and prefix-compressed dictionary patcher/restorer for Vol. 1 and Vol. 2 (with `main.pak.lex_backup` safety backup and word/phrase normalizer) |
 | `autosolver/vision_win32.py` | Vol. 1/Vol. 2 window detector, headless hung-process recovery, DPI-aware Win32 capture (`PrintWindow` + `BitBlt`), golden-pillar grid locator, tile/gem/Vol. 2 recognizer, `Always-on-Top` docking, and `SendInput` auto-clicker |
 | `autosolver/solver.py` | Vectorized 3-mask NumPy word filter (including Rainbow `?` wildcards with +25% gem bonus), PopCap heart damage calculator, and 3-gem Rainbow crafting detector |
+| `autosolver/vol1_attack_mod.py` | PopCap `LuaV` runtime hook generator that adds procedural multi-phase custom Lex attack VFX (magic seals, flying word runes, crescent slashes, orbital pillars, shockwaves, and hyper-beam) to Volume 1 |
 | `autosolver/vol1_rainbow_mod.py` | PopCap `LuaV` runtime hook generator that adds Volume 2 Rainbow (`?`) wildcard tiles (3+ Gem crafting and random/every-turn battle spawns) to Volume 1 |
 | `autosolver/badge_trainer.py` | Byte-exact Vol. 2 `.bwa` profile parser/editor (with backup/restore) and PopCap `LuaV` Boss Stage Auto-Platinum popup hook generator |
 | `autosolver/app.py` | Local HTTP server (`127.0.0.1:8765`), automatic Vol. 1/Vol. 2 `main.pak` hot-switcher, focus-aware Arena watcher, `/api/vol1_mod`, `/api/dictionary`, `/api/repair_game`, and `/api/badges` endpoints, global `F8`/`F9` hotkeys, and `--app-lifecycle` watchdog |
 | `autosolver/ui.html` | Compact single-column companion interface with Light/Dark themes, interactive tile editor modal (including Rainbow `?`, Cursed, Warped, Fire), manual board input, Vol. 1 Rainbow Tiles panel, Custom Dictionary Words panel, and Vol. 2 Platinum Badges trainer panel |
 | `autosolver/launcher.cs` | C# source for `LexAutoSolver.exe` (recompilable with Windows `.NET Framework` `csc.exe /target:winexe`) |
-| `autosolver/self_test.py` | Automated 10-suite test harness covering `main.pak` loading, 208-tile glyph benchmark, solver ranking, HTTP endpoints, 125% DPI trimming, Arena fade preservation, Vol. 2 wildcards, the Platinum badge trainer, the Vol. 1 Rainbow wildcard mod, and custom dictionary patching/restoration |
+| `autosolver/self_test.py` | Automated 11-suite test harness covering `main.pak` loading, 208-tile glyph benchmark, solver ranking, HTTP endpoints, 125% DPI trimming, Arena fade preservation, Vol. 2 wildcards, the Platinum badge trainer, the Vol. 1 Rainbow wildcard mod, custom dictionary patching/restoration, and the Vol. 1 Custom Attack VFX mod |
 
 ## Running tests
 
